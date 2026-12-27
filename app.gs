@@ -4,9 +4,12 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-27.1';
+var VERSION = '2026-12-27.2';
 var CITY = { pref: '山口県', city: '宇部市' };
 var NDL_URL = 'https://ndlsearch.ndl.go.jp/api/opensearch';
+// 相手に負担をかけないよう、新刊情報（jpro）と国会図書館の蔵書だけに絞って探す
+var NDL_FROM = 'iss-ndl-opac jpro';
+var NDL_AGENT = 'Toshomachi/1.0 (+https://github.com/hirom0606-boop/toshomachi)';
 var HEAD = {
   '本': ['ISBN', '書名', '著者', 'URL', '発売日', '登録日', '状態', '通知済み', '最終確認', '予約URL', '自分', '自分の日付'],
   '作家': ['作家名', '登録日'],
@@ -108,7 +111,7 @@ function saveSettings(s) {
 /** 設定が正しいかを、実際に1回ずつ問い合わせて確かめる */
 function testSettings() {
   var out = [];
-  try { if (!ndl_({ title: '図書館', cnt: 20 }).length) throw new Error('国会図書館サーチ：検索結果を読み取れませんでした');
+  try { if (!ndl_({ isbn: '9784101010014', cnt: 5 }).length) throw new Error('国会図書館サーチ：検索結果を読み取れませんでした');
     out.push({ ok: true, text: '国会図書館サーチ：つながりました' }); }
   catch (e) { out.push({ ok: false, text: e.message }); }
   try {
@@ -152,14 +155,14 @@ function ndl_(q) {
   var url = NDL_URL + '?' + Object.keys(q).map(function (k) { return k + '=' + encodeURIComponent(q[k]); }).join('&');
   var code = 0, text = '';
   for (var i = 0; i < 3; i++) {
-    Utilities.sleep(i ? 5000 * i : 1500); // 連続アクセスを避ける
+    Utilities.sleep(i ? 7000 * i : 1500); // 連続アクセスを避ける
     try {
-      var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { 'User-Agent': NDL_AGENT } });
       code = res.getResponseCode(); text = res.getContentText();
     } catch (e) { code = 0; }
     if (code === 200) break;
   }
-  if (code !== 200) throw new Error('国会図書館サーチ：つながりませんでした（' + (code || '時間切れ') + '）。少し待ってからお試しください');
+  if (code !== 200) throw new Error('国会図書館サーチ：つながりませんでした（' + (code || '時間切れ') + '）。少し待ってからお試しください' + hint_(text));
   if (text.indexOf('<channel') < 0) throw new Error('国会図書館サーチ：返事を読み取れませんでした');
   var seen = {};
   return (text.match(/<item[\s>][\s\S]*?<\/item>/g) || []).map(function (x) {
@@ -182,6 +185,12 @@ function ndl_(q) {
     seen[b.isbn] = b;
     return true;
   });
+}
+
+/** 相手の返事の冒頭を添える（原因を調べる手がかり） */
+function hint_(text) {
+  var t = String(text || '').replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return t ? '［' + t + '］' : '';
 }
 
 function tags_(xml, name) {
@@ -223,9 +232,11 @@ function searchBooks(word, kind) {
   word = String(word || '').trim();
   if (!word) return [];
   var isbn = /^[\d\-\sXx]+$/.test(word) ? isbn13_(word) : '';
-  var q = isbn ? { isbn: isbn, cnt: 20 } : { cnt: 200 };
+  var q = isbn ? { isbn: isbn, cnt: 20 } : { dpid: NDL_FROM, cnt: 100 };
   if (!isbn) q[kind === 'author' ? 'creator' : 'title'] = word;
-  return ndl_(q).sort(function (a, b) { return parseDate_(b.date) < parseDate_(a.date) ? -1 : 1; }).slice(0, 40);
+  var list = ndl_(q);
+  if (!list.length && q.dpid) { delete q.dpid; list = ndl_(q); } // なければ範囲を広げる
+  return list.sort(function (a, b) { return parseDate_(b.date) < parseDate_(a.date) ? -1 : 1; }).slice(0, 40);
 }
 
 function norm_(s) { return String(s || '').replace(/[\s　・･,，.．]/g, '').toLowerCase(); }
@@ -343,7 +354,7 @@ function judge_(systems) {
 function findAuthors(word) {
   var w = norm_(word), count = {}, label = {};
   if (!w) return [];
-  ndl_({ creator: String(word).trim(), cnt: 200 }).forEach(function (b) {
+  searchRaw_(String(word).trim()).forEach(function (b) {
     authors_(b.author).forEach(function (a) {
       if (norm_(a).indexOf(w) < 0) return;
       count[norm_(a)] = (count[norm_(a)] || 0) + 1; label[norm_(a)] = a;
@@ -352,10 +363,15 @@ function findAuthors(word) {
   return Object.keys(count).sort(function (a, b) { return count[b] - count[a]; }).slice(0, 8).map(function (k) { return label[k]; });
 }
 
+function searchRaw_(name) {
+  var list = ndl_({ dpid: NDL_FROM, creator: name, cnt: 100 });
+  return list.length ? list : ndl_({ creator: name, cnt: 100 });
+}
+
 function latestBy_(name) {
   var from = String(Number(today_().slice(0, 4)) - 1); // 去年以降に出た本
-  var list = ndl_({ creator: name.replace(/[\s　]/g, ''), from: from, cnt: 500 });
-  if (!list.length && /[\s　]/.test(name)) list = ndl_({ creator: name, from: from, cnt: 500 });
+  var list = ndl_({ dpid: NDL_FROM, creator: name.replace(/[\s　]/g, ''), from: from, cnt: 200 });
+  if (!list.length && /[\s　]/.test(name)) list = ndl_({ dpid: NDL_FROM, creator: name, from: from, cnt: 200 });
   return list.filter(function (b) {
     return authors_(b.author).some(function (a) { return norm_(a) === norm_(name); });
   });

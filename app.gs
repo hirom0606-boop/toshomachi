@@ -4,7 +4,7 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-27.8';
+var VERSION = '2026-12-27.9';
 var CITY = { pref: '山口県', city: '宇部市' };
 var GOOGLE_URL = 'https://www.googleapis.com/books/v1/volumes';
 var RAKUTEN_URL = 'https://openapi.rakuten.co.jp/services/api/BooksBook/Search/20170404';
@@ -29,7 +29,7 @@ function api(name, args) {
   var list = { state: state, saveSettings: saveSettings, testSettings: testSettings, setDaily: setDaily,
     sendTestMail: sendTestMail, checkNow: checkNow, searchBooks: searchBooks, addBook: addBook, removeBook: removeBook,
     setMine: setMine, findAuthors: findAuthors, addAuthor: addAuthor, removeAuthor: removeAuthor,
-    inspectAuthors: inspectAuthors, recommend: recommend, rate: rate, unrate: unrate };
+    inspectAuthors: inspectAuthors, recommend: recommend, rate: rate, unrate: unrate, addMany: addMany };
   if (!Object.prototype.hasOwnProperty.call(list, name)) throw new Error('この操作はできません');
   return list[name].apply(null, args || []);
 }
@@ -298,6 +298,42 @@ function addBook(b) {
   return { state: state(), note: note };
 }
 
+/** 「ISBN 書名／著者／発売日」を1行1冊で受け取り、まとめて入荷待ちに入れる。情報元にない本でも登録できる */
+function addMany(text) {
+  var list = [], bad = [], seen = {};
+  String(text || '').split(/\r?\n/).slice(0, 60).forEach(function (line) {
+    if (!line.trim()) return;
+    var m = line.match(/97[89][\d\-‐－ ]{10,16}/), isbn = m ? isbn13_(m[0].replace(/\D/g, '').slice(0, 13)) : '';
+    if (!isbn || !goodIsbn_(isbn)) { bad.push(line.trim().slice(0, 20)); return; }
+    if (seen[isbn]) return;
+    seen[isbn] = 1;
+    var rest = line.replace(m[0], ' ').replace(/^[\s　・\-*]+|ISBN[:：]?/gi, ' ').trim().split(/\s*[／|\t]\s*/);
+    list.push({ isbn: isbn, title: rest[0] || 'ISBN ' + isbn, author: rest[1] || '', date: rest[2] || '', url: '' });
+  });
+  var have = {};
+  rows_('本').forEach(function (r) { have[r['ISBN']] = 1; });
+  var fresh = list.filter(function (b) { return !have[b.isbn]; }), note = '', held = 0;
+  locked_(function () { watch_(fresh); });
+  if (fresh.length) {
+    try {
+      var got = calil_(fresh.map(function (b) { return b.isbn; }));
+      fresh.forEach(function (b) {
+        var g = got[b.isbn];
+        if (g && g.known) { applyStatus_(b.isbn, g, true); if (g.held) held++; }
+      });
+    } catch (e) { note = '　' + e.message; }
+  }
+  return { state: state(), message: fresh.length + '冊を登録しました' + (held ? '（うち' + held + '冊は図書館にあります）' : '') +
+    (list.length - fresh.length ? '　登録済み' + (list.length - fresh.length) + '冊' : '') +
+    (bad.length ? '　番号を読めなかった行：' + bad.slice(0, 3).join('、') : '') + note };
+}
+/** 打ち間違いを防ぐ、ISBNの検査 */
+function goodIsbn_(s) {
+  var sum = 0;
+  for (var i = 0; i < 13; i++) sum += Number(s[i]) * (i % 2 ? 3 : 1);
+  return sum % 10 === 0;
+}
+
 /** 自分の記録を付ける。mark: '予約中' | '借りた' | ''（取り消し） */
 function setMine(isbn, mark) {
   if (['予約中', '借りた', ''].indexOf(mark) < 0) throw new Error('記録できませんでした');
@@ -512,9 +548,12 @@ function dailyCheck() {
           var seen = {};
           rows_('新刊').forEach(function (r) { seen[r['ISBN']] = 1; });
           // 日付のない本は記録せず、日付が付いてから判断する
+          var mine = {};
+          rows_('本').forEach(function (r) { mine[r['ISBN']] = 1; });
           var fresh = found.filter(function (b) { return !seen[b.isbn] && b.date; });
           watch_(fresh.filter(function (b) { return recent_(b.date, -200); }));
           add_('新刊', fresh.map(function (b) {
+            if (mine[b.isbn]) return newsRow_(name, b, true, '登録済み');
             var show = recent_(b.date, -200); // 古い本は対象外（掲載が遅れることがあるので長めに見る）
             return newsRow_(name, b, show, show ? '' : '対象外');
           }));
@@ -747,6 +786,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hiragino San
 header{background:var(--main);color:#fff;padding:14px 16px}h1{font-size:19px;margin:0}
 main{padding:16px;max-width:680px;margin:auto}h2{font-size:18px;margin:24px 0 8px}h2:first-child{margin-top:0}
 section[hidden]{display:none}p{margin:6px 0}.sub{color:var(--sub);font-size:14px}
+textarea{font:inherit;font-size:16px;width:100%;border:1px solid #9aa6b2;border-radius:8px;padding:8px 12px;background:#fff;color:var(--ink)}
 button,input{font:inherit;min-height:44px;border-radius:8px}
 button{border:1px solid var(--main);background:#fff;color:var(--main);padding:8px 14px;font-weight:600}
 button.go{background:var(--main);color:#fff}button:disabled{opacity:.5}
@@ -776,7 +816,9 @@ nav button[aria-current=page]{color:var(--main);box-shadow:inset 0 3px var(--mai
 <main>
 <section id="t-books"><h2>本をさがして登録</h2>
 <form id="f-book"><input id="q" aria-label="書名・著者名・ISBN" placeholder="書名・著者名・ISBN"><button class="go">さがす</button></form>
-<div id="found"></div><h2>登録した本</h2><div id="books"></div></section>
+<div id="found"></div>
+<details><summary>ISBNでまとめて登録</summary><p class="sub">1行に1冊、「ISBN 書名／著者／発売日」の形で貼ってください。ISBNだけでも登録できます。</p><form id="f-many"><textarea id="many" rows="5" aria-label="ISBNの一覧"></textarea><button class="go">まとめて登録</button></form></details>
+<h2>登録した本</h2><div id="books"></div></section>
 <section id="t-authors" hidden><h2>お気に入りの作家</h2>
 <form id="f-author"><input id="qa" aria-label="作家名" placeholder="作家名"><button class="go">さがす</button></form>
 <div id="cands" class="act"></div><div id="authors"></div><h2>新刊・発売予定</h2><p class="sub">自動で入荷待ちに入ります。図書館に入ったらメールします。</p><div id="news"></div></section>
@@ -844,6 +886,7 @@ function draw(s){S=s;const ro=s.source==='楽天ブックス';$('rec-off').hidde
 const show=t=>{document.querySelectorAll('main>section').forEach(x=>x.hidden=x.id!=='t-'+t);document.querySelectorAll('nav button').forEach(b=>b.dataset.t===t?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));scrollTo(0,0)};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
 $('f-book').onsubmit=e=>{e.preventDefault();document.activeElement.blur();run(e.submitter,'さがしています…',async()=>{const r=await call('searchBooks',$('q').value);$('found').replaceChildren(...(r.length?r.map(b=>card(b,[regBtn(b),...likeBtn(b),...authBtn(b)])):[empty('見つかりませんでした。言葉を短くしてみてください。')]))})};
+$('f-many').onsubmit=e=>{e.preventDefault();document.activeElement.blur();run(e.submitter,'登録して図書館を確認中…（30秒ほど）',async()=>{const r=await call('addMany',$('many').value);draw(r.state);$('many').value='';return r.message})};
 $('f-author').onsubmit=e=>{e.preventDefault();run(e.submitter,'さがしています…',async()=>{const r=await call('findAuthors',$('qa').value);$('cands').replaceChildren(...(r.length?r.map(n=>btn('＋ '+n,'',y=>run(y,'登録中…',async()=>{draw(await call('addAuthor',n));setTimeout(()=>y.remove());return n+' を登録しました'}))):[empty('見つかりませんでした。')]))})};
 const rec=k=>run($('r-'+k),'選んで、図書館も確認しています…（30秒ほど）',async()=>{const r=await call('recommend',k);
  $('recs').replaceChildren(...(r.length?r.map(b=>{let c;c=card(b,[regBtn(b,b.held?'借りたい本に登録':''),btn('好き','',y=>run(y,'覚えています…',async()=>{draw(await call('rate',b,true));setTimeout(()=>y.disabled=true);return '好みに加えました'})),btn('違う','quiet',y=>run(y,'覚えています…',async()=>{await call('rate',b,false);c.remove();return '今後は出しません'}))],el('div',{},el('p',{className:'sub',textContent:b.why+(b.reviews?'・評価'+b.rating+'（'+b.reviews+'件）':'')}),st(b.library,b.held)));return c}):[empty('今回は見つかりませんでした。もう一度押してください。')]))});

@@ -7,7 +7,7 @@ const ss={getId:()=>'x',getUrl:()=>'https://docs.google.com/x',getSheetByName:n=
 const f=(d,z,p)=>{const s=new Date(+d+9*36e5).toISOString();return p==='yyyy-MM-dd'?s.slice(0,10):s.slice(5,16)};
 const jd=n=>{const s=new Date(Date.now()+n*864e5);return s.getFullYear()+'-'+('0'+(s.getMonth()+1)).slice(-2)};
 const bk=(i,a,n)=>({i,isbn:'978'+String(4000000000+i),a,d:n==null?'':jd(n)});W.bk=bk;
-const vol=(b,e)=>({volumeInfo:{title:'本'+b.i+' <b>テスト',authors:b.a,publisher:'出版社',publishedDate:b.d||undefined,infoLink:'http://books.google.co.jp/books?id='+b.i,industryIdentifiers:e?[{type:'ISBN_13',identifier:'978499'+String(1000000+b.i)}]:[{type:'ISBN_10',identifier:'x'},{type:'ISBN_13',identifier:b.isbn}]},saleInfo:{isEbook:!!e}});
+const vol=(b,e)=>({volumeInfo:{title:'本'+b.i+' <b>テスト',authors:b.a,publisher:'出版社',publishedDate:b.d||undefined,infoLink:'http://books.google.co.jp/books?id='+b.i,imageLinks:W.img===false?undefined:{thumbnail:'http://books.google.com/books/content?id='+b.i+'&img=1&zoom=1&edge=curl'},industryIdentifiers:e?[{type:'ISBN_13',identifier:'978499'+String(1000000+b.i)}]:[{type:'ISBN_10',identifier:'x'},{type:'ISBN_13',identifier:b.isbn}]},saleInfo:{isEbook:!!e}});
 const R=(c,t)=>({getResponseCode:()=>c,getContentText:()=>typeof t==='string'?t:JSON.stringify(t)});
 const ctx={HtmlService:{createHtmlOutput:h=>({h,setTitle(){return this},addMetaTag(){return this}})},console,PropertiesService:{getScriptProperties:()=>({getProperties:()=>({...P}),getProperty:k=>P[k]??null,setProperty:(k,v)=>P[k]=v,setProperties:o=>Object.assign(P,o),deleteProperty:k=>delete P[k]})},
 SpreadsheetApp:{create:()=>ss,openById:()=>ss,flush(){}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},
@@ -21,6 +21,8 @@ UrlFetchApp:{fetch:u=>{const q=new URL(u),g=k=>q.searchParams.get(k);W.reqs.push
  if(q.host.includes('www.googleapis')){if(W.rk!==200)return R(W.rk,{error:{message:'quota'}});if(!g('key'))return R(429,{});const a=/inauthor/.test(g('q')),H='東野圭吾';
  if(W.noIsbn&&/intitle/.test(g('q'))&&/番号待ち/.test(g('q')))return R(200,{items:[{volumeInfo:{title:'番号待ち 上',authors:[H],publishedDate:jd(5),industryIdentifiers:[{type:'ISBN_13',identifier:'9784888888888'}]}}]});
  if(+g('startIndex')>0)return R(200,{totalItems:0});
+ const one=/^isbn:(97840000000(\d\d))$/.exec(g('q'));if(one&&+one[2]<10)return R(200,{items:W.noPaper?[]:[vol(bk(+one[2],[H],20))]});
+ const ti=/^intitle:"本(\d) <b>テスト"/.exec(g('q'));if(ti)return R(200,{items:[vol(bk(+ti[1],[H],20),1)]});
  const L=a?[...W.extra,bk(1,[H,'他人'],-900),bk(2,[H],20),bk(3,['東野圭吾郎'],5),bk(4,[H],null)]:[bk(10,['山田花子'],-400),bk(11,['佐藤次郎'],-10)];
  return R(200,{items:L.flatMap(b=>[vol(b,1),vol(b)]).concat(W.noIsbn&&a?[{volumeInfo:{title:'番号待ち',authors:[H],publishedDate:jd(5),industryIdentifiers:[{type:'OTHER',identifier:'PKEY:1'}]}}]:[],{volumeInfo:{title:'中文版',authors:[H],publishedDate:jd(3),industryIdentifiers:[{type:'ISBN_13',identifier:'9789571368917'}]}},{volumeInfo:{title:'番号なし',industryIdentifiers:[{type:'OTHER',identifier:'KEIO:1'}]}})})}
  if(q.pathname==='/library')return R(200,'callback([{"systemid":"S_A","systemname":"宇部市","category":"MEDIUM"},{"systemid":"U_X","systemname":"大学","category":"UNIV"}]);');

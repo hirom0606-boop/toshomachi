@@ -16,7 +16,7 @@
 <script>{
 const B=(n,t,a,d,s,p)=>({ISBN:'978400000'+(1000+n),'書名':t,'著者':a,'発売日':d,'状態':s,'自分':'','自分の日付':'','予約URL':s==='未所蔵'?'':'https://books.google.co.jp/',URL:'https://books.google.co.jp/',p});
 const all=[B(1,'灯台守の手紙','水野 遥','2026.10','未所蔵','見本出版'),B(2,'坂の上の古書店','水野 遥','2027.1','未所蔵','見本出版'),B(3,'暮らしを軽くする片づけ帖','川辺 正人','2026.8','中央：貸出中','見本社'),B(4,'雨音の探偵','真鍋 涼','2026.11','未所蔵','見本文庫'),B(5,'はじめての家庭菜園ノート','小田 みのり','2026.5','中央：貸出可','見本社'),B(6,'夜行列車の約束','真鍋 涼','2026.12','未所蔵','見本文庫')];
-const s={likes:[],version:'見本',hasSource:true,hasGoogle:true,source:'楽天ブックス',hasCalil:true,daily:true,lastRun:'12月27日 07:12',lastError:'',sheetUrl:'',books:[all[1],all[0],all[2],{...B(7,'港町のパン屋さん','小田 みのり','2026.4','中央：貸出中','見本社'),'自分':'予約中','自分の日付':'2026-12-20'},{...B(8,'冬の星図','真鍋 涼','2026.2','中央：貸出中','見本文庫'),'自分':'借りた','自分の日付':'2026-12-06'}],authors:[{'作家名':'水野 遥'}],news:[all[1],all[0]]};
+const s={covers:{},coverless:0,likes:[],version:'見本',hasSource:true,hasGoogle:true,source:'楽天ブックス',hasCalil:true,daily:true,lastRun:'12月27日 07:12',lastError:'',sheetUrl:'',books:[all[1],all[0],all[2],{...B(7,'港町のパン屋さん','小田 みのり','2026.4','中央：貸出中','見本社'),'自分':'予約中','自分の日付':'2026-12-20'},{...B(8,'冬の星図','真鍋 涼','2026.2','中央：貸出中','見本文庫'),'自分':'借りた','自分の日付':'2026-12-06'}],authors:[{'作家名':'水野 遥'}],news:[all[1],all[0]]};
 const conv=b=>({isbn:b.ISBN,title:b['書名'],author:b['著者'],date:b['発売日'],url:b.URL,publisher:b.p}),st=()=>JSON.parse(JSON.stringify(s)),find=i=>all.find(b=>b.ISBN===i),put=b=>{if(!s.books.some(x=>x.ISBN===b.ISBN))s.books.unshift(b)};
 const api={state:st,saveSettings:st,testSettings:()=>[{ok:true,text:'Google ブックス：つながりました（見本）'},{ok:true,text:'カーリル：宇部市の図書館が見つかりました（見本）'}],
 setDaily:v=>(s.daily=v,st()),sendTestMail:()=>'見本なので送信していません',

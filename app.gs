@@ -4,7 +4,7 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-28.2';
+var VERSION = '2026-12-28.3';
 var CITY = { pref: '山口県', city: '宇部市' };
 var GOOGLE_URL = 'https://www.googleapis.com/books/v1/volumes';
 var RAKUTEN_URL = 'https://openapi.rakuten.co.jp/services/api/BooksBook/Search/20170404';
@@ -124,6 +124,16 @@ function saveSettings(s) {
 /** 設定が正しいかを、実際に1回ずつ問い合わせて確かめる */
 function testSettings() {
   var out = [];
+  // 楽天のキーが断られたら外す。残すと、検索と新刊さがしが楽天を優先したまま止まってしまう
+  if (useRakuten_() && props_().getProperty('GOOGLE_KEY')) {
+    try { rakuten_({ isbn: '9784101010014' }); }
+    catch (e) {
+      if (/（40[013]）/.test(e.message)) {
+        props_().deleteProperty('RAKUTEN_ID'); props_().deleteProperty('RAKUTEN_KEY');
+        out.push({ ok: false, text: e.message + '　→ 楽天のキーを外し、Google ブックスに戻しました' });
+      }
+    }
+  }
   try {
     var one = useRakuten_() ? rakuten_({ isbn: '9784101010014' }) : google_({ q: '夏目漱石', maxResults: 5 });
     if (!one.length) throw new Error(sourceName_() + '：検索結果を読み取れませんでした');

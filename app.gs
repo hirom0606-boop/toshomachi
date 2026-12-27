@@ -4,12 +4,13 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-27.3';
+var VERSION = '2026-12-27.4';
 var CITY = { pref: '山口県', city: '宇部市' };
 var NDL_URL = 'https://ndlsearch.ndl.go.jp/api/opensearch';
 // 相手に負担をかけないよう、新刊情報（jpro）と国会図書館の蔵書だけに絞って探す
 var NDL_FROM = 'iss-ndl-opac jpro';
 var NDL_AGENT = 'Toshomachi/1.0 (+https://github.com/hirom0606-boop/toshomachi)';
+var RAKUTEN_URL = 'https://openapi.rakuten.co.jp/services/api/BooksBook/Search/20170404';
 var HEAD = {
   '本': ['ISBN', '書名', '著者', 'URL', '発売日', '登録日', '状態', '通知済み', '最終確認', '予約URL', '自分', '自分の日付'],
   '作家': ['作家名', '登録日'],
@@ -103,16 +104,21 @@ function dayFromNow_(n) {
 /* ---------- 設定 ---------- */
 function saveSettings(s) {
   var p = props_();
-  var v = String(s.calilKey || '').trim();
-  if (v) p.setProperty('CALIL_KEY', v);
+  [['calilKey', 'CALIL_KEY'], ['rakutenId', 'RAKUTEN_ID'], ['rakutenKey', 'RAKUTEN_KEY']].forEach(function (k) {
+    var v = String(s[k[0]] || '').trim();
+    if (v) p.setProperty(k[1], v);
+  });
   return state();
 }
 
 /** 設定が正しいかを、実際に1回ずつ問い合わせて確かめる */
 function testSettings() {
   var out = [];
-  try { if (!ndl_({ isbn: '9784101010014', cnt: 5 }).length) throw new Error('国会図書館サーチ：検索結果を読み取れませんでした');
-    out.push({ ok: true, text: '国会図書館サーチ：つながりました' }); }
+  try {
+    var one = useRakuten_() ? rakuten_({ isbn: '9784101010014' }) : ndl_({ isbn: '9784101010014', cnt: 5 });
+    if (!one.length) throw new Error(sourceName_() + '：検索結果を読み取れませんでした');
+    out.push({ ok: true, text: sourceName_() + '：つながりました' });
+  }
   catch (e) { out.push({ ok: false, text: e.message }); }
   try {
     props_().deleteProperty('SYSTEM_IDS');
@@ -139,6 +145,7 @@ function state() {
   var p = props_();
   return {
     version: VERSION,
+    hasRakuten: useRakuten_(),
     hasCalil: !!p.getProperty('CALIL_KEY'),
     daily: ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'dailyCheck'; }),
     lastRun: p.getProperty('LAST_RUN') || '',
@@ -148,6 +155,36 @@ function state() {
     authors: rows_('作家'),
     news: rows_('新刊').filter(function (r) { return r['書名']; }).reverse().slice(0, 40)
   };
+}
+
+/* ---------- 楽天ブックス（本の検索・新刊さがし。キーがあればこちらを使う） ---------- */
+// 国会図書館サーチは Google のサーバーからの接続を 503 で断ることがあるため、楽天を優先する
+function useRakuten_() { return !!(props_().getProperty('RAKUTEN_ID') && props_().getProperty('RAKUTEN_KEY')); }
+function sourceName_() { return useRakuten_() ? '楽天ブックス' : '国会図書館サーチ'; }
+
+function rakuten_(q) {
+  var param = { applicationId: props_().getProperty('RAKUTEN_ID'), accessKey: props_().getProperty('RAKUTEN_KEY'),
+    format: 'json', formatVersion: 2, hits: 30, outOfStockFlag: 1 };
+  Object.keys(q).forEach(function (k) { param[k] = q[k]; });
+  var url = RAKUTEN_URL + '?' + Object.keys(param).map(function (k) { return k + '=' + encodeURIComponent(param[k]); }).join('&');
+  // 楽天に「許可されたWebサイト」として登録した script.google.com を名乗る
+  var opt = { muteHttpExceptions: true, headers: { Referer: 'https://script.google.com/', Origin: 'https://script.google.com' } };
+  var code = 0, text = '';
+  for (var i = 0; i < 3; i++) {
+    Utilities.sleep(i ? 3000 * i : 1100);
+    try { var res = UrlFetchApp.fetch(url, opt); code = res.getResponseCode(); text = res.getContentText(); }
+    catch (e) { code = 0; }
+    if (code && code !== 429 && code < 500) break;
+  }
+  if (code === 404) return [];
+  if (code === 403) throw new Error('楽天ブックス：断られました（403）。楽天のアプリ設定で、種類が「Webアプリケーション」、許可されたWebサイトが script.google.com か確認してください' + hint_(text));
+  if (code === 400 || code === 401) throw new Error('楽天ブックス：IDかキーを確認してください（' + code + '）' + hint_(text));
+  if (code !== 200) throw new Error('楽天ブックス：つながりませんでした（' + (code || '時間切れ') + '）。少し待ってからお試しください' + hint_(text));
+  return (JSON.parse(text).Items || []).map(function (it) {
+    var b = it.Item || it;
+    return { isbn: isbn13_(b.isbn), title: b.title + (b.subTitle ? ' ' + b.subTitle : ''), author: b.author || '',
+      url: b.itemUrl || '', date: b.salesDate || '', publisher: [b.publisherName, b.size].filter(Boolean).join('・') };
+  }).filter(function (b) { return b.isbn && b.title; });
 }
 
 /* ---------- 国立国会図書館サーチ（本の検索・新刊さがし。キー不要） ---------- */
@@ -232,6 +269,7 @@ function searchBooks(word, kind) {
   word = String(word || '').trim();
   if (!word) return [];
   var isbn = /^[\d\-\sXx]+$/.test(word) ? isbn13_(word) : '';
+  if (useRakuten_()) return rakuten_(isbn ? { isbn: isbn } : kind === 'author' ? { author: word, sort: '-releaseDate' } : { title: word });
   var q = isbn ? { isbn: isbn, cnt: 20 } : { dpid: NDL_FROM, cnt: 100 };
   if (!isbn) q[kind === 'author' ? 'creator' : 'title'] = word;
   var list = ndl_(q);
@@ -350,7 +388,7 @@ function judge_(systems) {
 }
 
 /* ---------- 作家と新刊 ---------- */
-/** 名前の候補を、国会図書館の表記で返す（表記ゆれ防止） */
+/** 名前の候補を、登録元の表記で返す（表記ゆれ防止） */
 function findAuthors(word) {
   var w = norm_(word), count = {}, label = {};
   if (!w) return [];
@@ -364,14 +402,19 @@ function findAuthors(word) {
 }
 
 function searchRaw_(name) {
+  if (useRakuten_()) return rakuten_({ author: name, sort: 'sales' });
   var list = ndl_({ dpid: NDL_FROM, creator: name, cnt: 100 });
   return list.length ? list : ndl_({ creator: name, cnt: 100 });
 }
 
 function latestBy_(name) {
-  var from = String(Number(today_().slice(0, 4)) - 1); // 去年以降に出た本
-  var list = ndl_({ dpid: NDL_FROM, creator: name.replace(/[\s　]/g, ''), from: from, cnt: 200 });
-  if (!list.length && /[\s　]/.test(name)) list = ndl_({ dpid: NDL_FROM, creator: name, from: from, cnt: 200 });
+  var list;
+  if (useRakuten_()) list = rakuten_({ author: name, sort: '-releaseDate' });
+  else {
+    var from = String(Number(today_().slice(0, 4)) - 1); // 去年以降に出た本
+    list = ndl_({ dpid: NDL_FROM, creator: name.replace(/[\s　]/g, ''), from: from, cnt: 200 });
+    if (!list.length && /[\s　]/.test(name)) list = ndl_({ dpid: NDL_FROM, creator: name, from: from, cnt: 200 });
+  }
   return list.filter(function (b) {
     return authors_(b.author).some(function (a) { return norm_(a) === norm_(name); });
   });
@@ -583,13 +626,15 @@ nav button[aria-current=page]{color:var(--main);box-shadow:inset 0 3px var(--mai
 <div id="cands" class="act"></div><div id="authors"></div><h2>新刊・発売予定</h2><p class="sub">自動で入荷待ちに入ります。図書館に入ったらメールします。</p><div id="news"></div></section>
 <section id="t-set" hidden><h2>設定</h2><div id="status"></div>
 <form id="f-set" style="display:block" autocomplete="off">
+<label for="s1">楽天 アプリケーションID</label><input id="s1" autocomplete="off" autocapitalize="off" autocorrect="off">
+<label for="s2">楽天 アクセスキー</label><input id="s2" autocomplete="off" autocapitalize="off" autocorrect="off">
 <label for="s3">カーリル アプリケーションキー</label><input id="s3" type="password" autocomplete="off">
-<p class="sub">保存後は表示されません。</p>
+<p class="sub">変えたい欄だけ入れてください。保存後は表示されません。</p>
 <button class="go">保存して接続テスト</button></form><div id="test"></div>
 <h2>通知</h2><p id="now"></p><div class="act"><button id="b-daily"></button><button id="b-mail">テストメール</button><button id="b-now">今すぐチェック</button></div>
 <p class="sub">毎朝7時台に確認し、入荷か新刊があった日だけメールします。</p>
 <p><a id="sheet" href="#">保存データ（スプレッドシート）を開く</a></p>
-<p class="sub">蔵書情報：<a href="https://calil.jp/">カーリル</a>　書籍情報：<a href="https://ndlsearch.ndl.go.jp/">国立国会図書館サーチ</a>のAPIを使用</p><p class="sub" id="ver"></p></section>
+<p class="sub">蔵書情報：<a href="https://calil.jp/">カーリル</a>　書籍情報：<a id="src" href="https://developers.rakuten.com/"></a></p><p class="sub" id="ver"></p></section>
 </main><div id="msg" role="status" hidden></div>
 <nav><button data-t="books">本</button><button data-t="authors">作家</button><button data-t="set">設定</button></nav>
 <script>{
@@ -624,22 +669,24 @@ function draw(s){S=s;
  $('books').replaceChildren(...out);
  $('authors').replaceChildren(...s.authors.map(a=>el('div',{className:'row'},el('span',{textContent:a['作家名']}),btn('解除','quiet',y=>run(y,'解除中…',async()=>{draw(await call('removeAuthor',a['作家名']));return '解除しました'})))));
  $('news').replaceChildren(...(s.news.length?s.news.map(r=>{const b=from(r);b.author=b.author||r['作家'];return card(b,[regBtn(b)])}):[empty('作家を登録すると、ここに新刊が並びます。')]));
- const lines=[];if(!s.hasCalil)lines.push('はじめに、下にカーリルのキーを入れてください。');else if(!s.daily)lines.push('毎日の通知がオフです。下の「オンに切り替える」を押してください。');
+ const lines=[];if(!s.hasCalil)lines.push('はじめに、下にカーリルのキーを入れてください。');else if(!s.hasRakuten)lines.push('本と作家の検索に、楽天のIDとアクセスキーを入れてください。');
+ if(s.hasCalil&&!s.daily)lines.push('毎日の通知がオフです。下の「オンに切り替える」を押してください。');
  if(s.lastRun)lines.push('前回の確認：'+s.lastRun);if(s.lastError)lines.push('前回の問題：'+s.lastError);
  $('status').replaceChildren(...lines.map(t=>el('p',{className:'warn',textContent:t})));
- $('s3').placeholder=s.hasCalil?'保存済み':'未設定';
+ $('s1').placeholder=$('s2').placeholder=s.hasRakuten?'保存済み':'未設定';$('s3').placeholder=s.hasCalil?'保存済み':'未設定';
  $('now').replaceChildren('毎日の通知は今 ',el('span',{className:'st '+(s.daily?'on':'off'),textContent:s.daily?'オン':'オフ'}));$('b-daily').textContent=s.daily?'オフに切り替える':'オンに切り替える';$('b-daily').className=s.daily?'':'go';
+ $('src').textContent=s.hasRakuten?'Supported by Rakuten Developers':'国立国会図書館サーチのAPIを使用';$('src').href=s.hasRakuten?'https://developers.rakuten.com/':'https://ndlsearch.ndl.go.jp/';
  $('ver').textContent='版：'+(s.version||'');
  $('sheet').href=safe(s.sheetUrl)||'#'}
 const show=t=>{document.querySelectorAll('main>section').forEach(x=>x.hidden=x.id!=='t-'+t);document.querySelectorAll('nav button').forEach(b=>b.dataset.t===t?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));scrollTo(0,0)};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
 $('f-book').onsubmit=e=>{e.preventDefault();const k=e.submitter?e.submitter.value:'title';document.activeElement.blur();run(e.submitter,'さがしています…',async()=>{const r=await call('searchBooks',$('q').value,k);$('found').replaceChildren(...(r.length?r.map(b=>card(b,[regBtn(b),...authBtn(b)])):[empty('見つかりませんでした。言葉を短くしてみてください。')]))})};
 $('f-author').onsubmit=e=>{e.preventDefault();run(e.submitter,'さがしています…',async()=>{const r=await call('findAuthors',$('qa').value);$('cands').replaceChildren(...(r.length?r.map(n=>btn('＋ '+n,'',y=>run(y,'登録中…',async()=>{draw(await call('addAuthor',n));setTimeout(()=>y.remove());return n+' を登録しました'}))):[empty('見つかりませんでした。')]))})};
-$('f-set').onsubmit=e=>{e.preventDefault();run(e.submitter,'保存してつないでいます…',async()=>{draw(await call('saveSettings',{calilKey:$('s3').value}));e.target.reset();const r=await call('testSettings');$('test').replaceChildren(...r.map(x=>el('p',{className:x.ok?'':'warn',textContent:(x.ok?'OK　':'要確認　')+x.text})))})};
+$('f-set').onsubmit=e=>{e.preventDefault();run(e.submitter,'保存してつないでいます…',async()=>{draw(await call('saveSettings',{rakutenId:$('s1').value,rakutenKey:$('s2').value,calilKey:$('s3').value}));e.target.reset();const r=await call('testSettings');$('test').replaceChildren(...r.map(x=>el('p',{className:x.ok?'':'warn',textContent:(x.ok?'OK　':'要確認　')+x.text})))})};
 $('b-daily').onclick=e=>run(e.target,'切り替え中…',async()=>{draw(await call('setDaily',!S.daily));return S.daily?'毎朝7時台に確認します':'通知をオフにしました'});
 $('b-mail').onclick=e=>run(e.target,'送信中…',()=>call('sendTestMail'));
 $('b-now').onclick=e=>run(e.target,'確認中…（1〜3分かかることがあります）',async()=>{draw(await call('checkNow'));return S.lastError?'一部確認できませんでした':'確認しました'});
-show('books');run(null,'読み込み中…',async()=>{draw(await call('state'));if(!S.hasCalil)show('set')});
+show('books');run(null,'読み込み中…',async()=>{draw(await call('state'));if(!S.hasCalil||!S.hasRakuten)show('set')});
 }</script></body></html>`;
 }
 // END toshomachi

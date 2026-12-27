@@ -1,0 +1,9 @@
+// 楽天を使うときの試験
+const A=require('assert');const {c,W,P}=require('./mock.js')();
+c.saveSettings({calilKey:'c'});A.equal(c.state().hasRakuten,false);c.saveSettings({rakutenId:'i',rakutenKey:'k'});
+A(c.testSettings().every(x=>x.ok));A(!W.reqs.some(u=>u.includes('ndlsearch')));
+const b=c.searchBooks('x','title')[0];A.equal(b.title,'楽本10');A.equal(c.addBook(b).state.books.length,1);
+A.equal(JSON.stringify(c.findAuthors('東野圭吾')),'["東野 圭吾","東野 圭吾郎"]');
+let s=c.addAuthor('東野 圭吾');A.equal(s.news.length,1);A.equal(s.books.length,2);c.dailyCheck();A.equal(W.mails.length,0);
+W.rx=[50];c.dailyCheck();A(/新刊1冊/.test(W.mails[0].s));W.held['9784100000050']=1;c.dailyCheck();A(/入荷1冊/.test(W.mails[1].s));c.dailyCheck();A.equal(W.mails.length,2);
+W.rk=403;A.throws(()=>c.searchBooks('x'),/script\.google\.com.*REFERRER/);console.log('RAKUTEN OK');

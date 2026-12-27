@@ -16,6 +16,9 @@ Utilities:{formatDate:f,sleep(){}},Session:{getEffectiveUser:()=>({getEmail:()=>
 MailApp:{sendEmail:(t,s,b)=>{if(W.mailFail)throw Error('quota');W.mails.push({t,s,b})}},
 ScriptApp:{getProjectTriggers:()=>W.trig,deleteTrigger:t=>W.trig.splice(W.trig.indexOf(t),1),newTrigger:n=>{const o={timeBased:()=>o,everyDays:()=>o,atHour:()=>o,inTimezone:()=>o,create:()=>W.trig.push({getHandlerFunction:()=>n})};return o}},
 UrlFetchApp:{fetch:u=>{const q=new URL(u),g=k=>q.searchParams.get(k);W.reqs.push(u);if(q.host.includes('githubusercontent'))return R(W.gh||200,W.src);
+ if(q.host.includes('rakuten')){if(W.rk!==200)return R(W.rk,'{"errors":{"errorMessage":"REFERRER"}}');const au=g('author');
+ const J=(i,a,d)=>({title:'楽本'+i,subTitle:'',author:a,isbn:'978'+String(4100000000+i),itemUrl:'https://books.rakuten.co.jp/'+i,salesDate:d,publisherName:'社',size:'文庫'});const y=new Date(Date.now()+9*36e5+20*864e5).toISOString();
+ const D=y.slice(0,4)+'年'+y.slice(5,7)+'月'+y.slice(8,10)+'日頃';return R(200,{Items:au?[...(W.rx||[]).map(i=>J(i,'東野 圭吾',D)),J(1,'東野 圭吾/他 人',D),J(2,'東野 圭吾','2001年05月'),J(3,'東野 圭吾郎',D)]:[J(10,'山田 花子','2026年01月')]})}
  if(q.host.includes('ndlsearch')){if(W.rk!==200)return R(W.rk,'x');const a=g('creator');const H='東野, 圭吾, 1958-';
  const L=a?[...W.extra,bk(1,[H,'他, 人'],-900),bk(2,[H],20),bk(3,['東野, 圭吾郎'],5),bk(4,[H],null)]:[bk(10,['山田, 花子'],-400),bk(11,['佐藤, 次郎'],-10)];
  return R(200,'<?xml version="1.0"?><rss><channel><title>t</title>'+L.map(b=>xml(b,1)+xml(b,0)).join('')+'<item><title>雑誌記事</title></item></channel></rss>')}

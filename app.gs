@@ -4,7 +4,7 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-27.9';
+var VERSION = '2026-12-28.1';
 var CITY = { pref: '山口県', city: '宇部市' };
 var GOOGLE_URL = 'https://www.googleapis.com/books/v1/volumes';
 var RAKUTEN_URL = 'https://openapi.rakuten.co.jp/services/api/BooksBook/Search/20170404';
@@ -19,7 +19,10 @@ var PRACTICAL = ['001006', '001010', '001008', '001009', '001012', '001005'];
 
 /* ---------- 画面 ---------- */
 function doGet() {
-  return HtmlService.createHtmlOutput(page_())
+  // 最初の内容を画面に埋め込み、開いてからの読み込みを1回減らす
+  var first = 'null';
+  try { first = JSON.stringify(state()).replace(/</g, '\\u003c').replace(/\u2028|\u2029/g, ' '); } catch (e) { console.error(e); }
+  return HtmlService.createHtmlOutput(page_().replace('/*STATE*/null', function () { return first; }))
     .setTitle('としょまち')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
@@ -29,7 +32,7 @@ function api(name, args) {
   var list = { state: state, saveSettings: saveSettings, testSettings: testSettings, setDaily: setDaily,
     sendTestMail: sendTestMail, checkNow: checkNow, searchBooks: searchBooks, addBook: addBook, removeBook: removeBook,
     setMine: setMine, findAuthors: findAuthors, addAuthor: addAuthor, removeAuthor: removeAuthor,
-    inspectAuthors: inspectAuthors, recommend: recommend, rate: rate, unrate: unrate, addMany: addMany };
+    inspectAuthors: inspectAuthors, recommend: recommend, rate: rate, unrate: unrate, addMany: addMany, checkBook: checkBook };
   if (!Object.prototype.hasOwnProperty.call(list, name)) throw new Error('この操作はできません');
   return list[name].apply(null, args || []);
 }
@@ -37,7 +40,11 @@ function api(name, args) {
 /* ---------- 保存場所 ---------- */
 function props_() { return PropertiesService.getScriptProperties(); }
 
-function book_() {
+// 1回の処理の中では、開いたシートを使い回す（毎回開くと遅い）
+var OPEN_ = { sheets: {} };
+function book_() { return OPEN_.book || (OPEN_.book = openBook_()); }
+
+function openBook_() {
   var id = props_().getProperty('NDL_SHEET_ID');
   if (id) return SpreadsheetApp.openById(id);
   var lock = LockService.getScriptLock();
@@ -52,6 +59,7 @@ function book_() {
 }
 
 function sheet_(name) {
+  if (OPEN_.sheets[name]) return OPEN_.sheets[name];
   var ss = book_();
   var sh = ss.getSheetByName(name);
   if (!sh) {
@@ -61,7 +69,7 @@ function sheet_(name) {
     sh.getRange(1, 1, 1, HEAD[name].length).setValues([HEAD[name]]);
     sh.setFrozenRows(1);
   }
-  return sh;
+  return (OPEN_.sheets[name] = sh);
 }
 
 function rows_(name) {
@@ -133,6 +141,7 @@ function setDaily(on) {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'dailyCheck') ScriptApp.deleteTrigger(t);
   });
+  props_().setProperties({ DAILY: on ? '1' : '0', LAST_DAY: today_() });
   if (on) ScriptApp.newTrigger('dailyCheck').timeBased().everyDays(1).atHour(7).inTimezone('Asia/Tokyo').create();
   return state();
 }
@@ -142,15 +151,24 @@ function sendTestMail() {
   return to + ' に送りました';
 }
 
+/** 自動確認が入っているか。毎回調べると遅いので、結果を覚えておく */
+function daily_(all) {
+  if (all.DAILY) return all.DAILY === '1';
+  var on = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'dailyCheck'; });
+  props_().setProperties({ DAILY: on ? '1' : '0', LAST_DAY: today_() });
+  return on;
+}
+
 function state() {
-  var p = props_();
+  var all = props_().getProperties(), p = { getProperty: function (k) { return all[k] || null; } };
   return {
     version: VERSION,
     hasSource: useRakuten_() || !!p.getProperty('GOOGLE_KEY'),
     source: sourceName_(),
     hasGoogle: !!p.getProperty('GOOGLE_KEY'),
     hasCalil: !!p.getProperty('CALIL_KEY'),
-    daily: ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'dailyCheck'; }),
+    daily: daily_(all),
+    stale: all.DAILY === '1' && !!all.LAST_DAY && all.LAST_DAY < dayFromNow_(-2),
     lastRun: p.getProperty('LAST_RUN') || '',
     lastError: p.getProperty('LAST_ERROR') || '',
     sheetUrl: book_().getUrl(),
@@ -284,16 +302,20 @@ function norm_(s) { return String(s || '').replace(/[\s　・･,，.．]/g, '')
 function authors_(s) { return String(s || '').split('/').map(function (a) { return a.trim(); }).filter(String); }
 
 /* ---------- 本の登録 ---------- */
-function addBook(b) {
+function addBook(b, later) {
   locked_(function () {
     if (rows_('本').some(function (r) { return r['ISBN'] === b.isbn; })) return;
     add_('本', [{ 'ISBN': b.isbn, '書名': b.title, '著者': b.author, 'URL': b.url, '発売日': b.date, '登録日': today_(), '状態': '未確認', 'ジャンル': b.genre || '' }]);
   });
-  // 登録した時点ですでに図書館にある本は、画面に出すだけでメールはしない
+  return later ? null : checkBook(b.isbn); // 画面からは、登録と図書館の確認を分けて呼ぶ
+}
+
+/** 登録した時点ですでに図書館にある本は、画面に出すだけでメールはしない */
+function checkBook(isbn) {
   var note = '';
   try {
-    var got = calil_([b.isbn])[b.isbn];
-    if (got && got.known) applyStatus_(b.isbn, got, true);
+    var got = calil_([isbn])[isbn];
+    if (got && got.known) applyStatus_(isbn, got, true);
   } catch (e) { note = e.message; }
   return { state: state(), note: note };
 }
@@ -617,6 +639,7 @@ function dailyCheck() {
   } catch (e) { errors.push('メール：' + e.message); }
 
   props_().setProperties({
+    LAST_DAY: today_(),
     LAST_RUN: Utilities.formatDate(new Date(), 'Asia/Tokyo', 'M月d日 HH:mm'),
     LAST_ERROR: errors.slice(0, 3).join(' / ').slice(0, 500)
   });
@@ -780,123 +803,152 @@ function rate(b, liked) {
 /* ---------- 画面のHTML ---------- */
 function page_() {
   return String.raw`<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><base target="_blank"><style>
-:root{color-scheme:light;--bg:#fff;--ink:#1b2430;--sub:#5d6875;--line:#dfe4ea;--main:#0b4f8a;--soft:#e8f1f9;--hit:#b3261e}
+:root{color-scheme:light;--ink:#17212b;--sub:#5a6673;--line:#e3e7ec;--main:#0b4f8a;--deep:#083a66;--soft:#e8f1f9;--sun:#ffd84a;--round:"Hiragino Maru Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hiragino Sans","Noto Sans JP",sans-serif;padding-bottom:84px}
-header{background:var(--main);color:#fff;padding:14px 16px}h1{font-size:19px;margin:0}
-main{padding:16px;max-width:680px;margin:auto}h2{font-size:18px;margin:24px 0 8px}h2:first-child{margin-top:0}
-section[hidden]{display:none}p{margin:6px 0}.sub{color:var(--sub);font-size:14px}
-textarea{font:inherit;font-size:16px;width:100%;border:1px solid #9aa6b2;border-radius:8px;padding:8px 12px;background:#fff;color:var(--ink)}
-button,input{font:inherit;min-height:44px;border-radius:8px}
-button{border:1px solid var(--main);background:#fff;color:var(--main);padding:8px 14px;font-weight:600}
-button.go{background:var(--main);color:#fff}button:disabled{opacity:.5}
-button.quiet{border-color:transparent;color:var(--sub);font-weight:400;padding:8px}
-input{width:100%;border:1px solid #9aa6b2;padding:8px 12px;font-size:16px;background:#fff;color:var(--ink)}
-:focus-visible{outline:3px solid #f2a900;outline-offset:1px}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.55 "Hiragino Sans","Noto Sans JP",sans-serif;padding-bottom:96px;-webkit-tap-highlight-color:transparent}
+header{background:var(--main);color:#fff;padding:16px 16px 0;overflow:hidden}
+header>div{max-width:680px;margin:auto}.top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+h1{font:700 26px/1.2 var(--round);margin:0}#sum{display:flex;gap:16px;margin:0;font-size:13px;text-align:center}#sum b{display:block;font:700 24px/1.1 var(--round)}#sum .hot b{color:var(--sun)}
+#spines{display:flex;align-items:flex-end;gap:3px;height:58px;margin-top:10px}#spines i{flex:1 1 0;max-width:22px;border-radius:3px 3px 0 0;box-shadow:inset 0 9px 0 -6px rgba(255,255,255,.55),inset 0 16px 0 -14px rgba(255,255,255,.55)}
+main{padding:18px 16px;max-width:712px;margin:auto}h2{font:700 20px/1.35 var(--round);margin:30px 0 10px}section>h2:first-child{margin-top:0}
+h3{font:700 17px/1.4 var(--round);margin:26px 0 10px}h3 small{font-size:14px;color:var(--sub);margin-left:6px}
+section[hidden]{display:none}p{margin:6px 0}.sub{color:var(--sub);font-size:14px}a{color:var(--main)}
+textarea,input{font:inherit;font-size:16px;width:100%;border:1.5px solid #b4bec9;border-radius:12px;padding:10px 14px;background:#fff;color:var(--ink)}input{min-height:48px}
+button,a.btn{font:600 15px/1.3 "Hiragino Sans","Noto Sans JP",sans-serif;min-height:44px;border-radius:22px;border:1.5px solid var(--main);background:#fff;color:var(--main);padding:8px 16px}
+button:active,a.btn:active{transform:scale(.97)}button.go,a.btn{background:var(--main);color:#fff}a.btn{display:inline-flex;align-items:center;text-decoration:none}button:disabled{opacity:.45}
+button.quiet{border-color:transparent;background:none;color:var(--sub);font-weight:400;padding:8px 10px}
+:focus-visible{outline:3px solid #f2a900;outline-offset:2px}
 form{display:flex;gap:8px;flex-wrap:wrap}form input{flex:1 1 180px}
-.b{padding:14px 0;border-bottom:1px solid var(--line)}
-.b strong{display:block;line-height:1.4;overflow-wrap:anywhere}
-.act{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}a{color:var(--main)}
-a.btn{display:inline-flex;align-items:center;min-height:44px;border-radius:8px;background:var(--main);color:#fff;padding:8px 14px;font-weight:600;text-decoration:none}
-h3{font-size:16px;margin:20px 0 0}summary{min-height:44px;padding:10px 0;font-weight:700;margin-top:16px}
-.st{display:inline-block;font-size:14px;margin-top:4px;padding:2px 8px;border-radius:4px;background:#eef0f2}
-.st.mine{background:var(--main);color:#fff;font-weight:600}
-.st.on{background:#17683a;color:#fff;font-weight:700}.st.off{background:#5d6875;color:#fff;font-weight:700}
-.st.in{background:var(--hit);color:#fff;font-weight:600}
-.row{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:4px 0}
-label{display:block;margin:12px 0 4px;font-weight:600}
-#msg{position:fixed;left:12px;right:12px;bottom:84px;background:#1b2430;color:#fff;padding:12px 14px;border-radius:8px;max-width:640px;margin:auto}
-#msg[hidden]{display:none}.warn{background:#fff4d6;padding:10px 12px;border-radius:8px}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.two button{min-height:64px;font-size:17px}
-nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid var(--line)}
-nav button{flex:1;border:0;border-radius:0;min-height:60px;padding:4px;color:var(--sub);font-size:14px}
-nav button[aria-current=page]{color:var(--main);box-shadow:inset 0 3px var(--main);background:var(--soft)}
+.cov{position:relative;aspect-ratio:2/3;border-radius:3px 7px 7px 3px;overflow:hidden;color:#fff;padding:12% 9% 8% 15%;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 1px 2px rgba(23,33,43,.25),0 5px 12px rgba(23,33,43,.16)}
+.cov::after{content:"";position:absolute;inset:0 auto 0 0;width:7%;background:rgba(0,0,0,.16)}
+.cov b{font:700 12px/1.35 var(--round);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden;overflow-wrap:anywhere}.cov i{font-style:normal;font-size:10px;white-space:nowrap;overflow:hidden}
+.cov img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#fff;opacity:0}.cov.ok img{opacity:1}
+.b{display:grid;grid-template-columns:84px minmax(0,1fr);gap:14px;padding:16px 0;border-bottom:1px solid var(--line);align-items:start}
+.b strong{display:block;font-size:17px;line-height:1.4;overflow-wrap:anywhere}.lk{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;margin:6px 0 0}.lk a{padding:6px 0}
+.act{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.hall{background:var(--sun);margin:20px -16px 0;padding:18px 16px 6px}.hall h3{margin:0;font-size:20px}.hall .b{border-color:rgba(23,33,43,.18)}.hall .b:last-child{border:0}.hall .sub,.hall h3 small{color:#4b4320}.hall button.quiet{color:#4b4320}
+.shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(94px,1fr));gap:18px 14px}
+.shelf button{all:unset;display:block;cursor:pointer;box-sizing:border-box}.shelf button:active{transform:scale(.97)}.shelf button:focus-visible{outline:3px solid #f2a900;outline-offset:3px}
+.shelf span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:13px;line-height:1.4;margin-top:8px}.shelf em{display:block;font-style:normal;font-size:12px;color:var(--sub)}
+.st{display:inline-block;font-size:13px;font-weight:600;margin-top:6px;padding:3px 10px;border-radius:12px;background:#eceff2}
+.st.in{background:var(--ink);color:#fff}.st.mine{background:var(--main);color:#fff}.st.on{background:#17683a;color:#fff}.st.off{background:#5d6875;color:#fff}
+.row{display:flex;gap:12px;align-items:center;border-bottom:1px solid var(--line);padding:8px 0}.row>span{flex:1;overflow-wrap:anywhere}.row>i{flex:none;width:38px;height:38px;border-radius:50%;color:#fff;display:grid;place-items:center;font:700 16px var(--round)}
+label{display:block;margin:14px 0 4px;font-weight:600}.warn{background:#fff3c4;padding:12px 14px;border-radius:12px}
+summary{min-height:44px;padding:10px 0;font-weight:700;margin-top:18px}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.two button{min-height:72px;font:700 19px var(--round);border-radius:16px}
+dialog{border:0;padding:0;width:100%;max-width:560px;margin:auto auto 0;border-radius:22px 22px 0 0;color:var(--ink);max-height:88vh}dialog::backdrop{background:rgba(8,30,52,.55)}
+.dlg{padding:20px 18px calc(24px + env(safe-area-inset-bottom))}.dlg .b{grid-template-columns:112px minmax(0,1fr);border:0;padding:0 0 12px}.x{float:right}
+#msg{position:fixed;left:12px;right:12px;bottom:92px;background:var(--ink);color:#fff;padding:13px 16px;border-radius:14px;max-width:640px;margin:auto;z-index:5}#msg[hidden]{display:none}
+#msg.busy::before{content:"";display:inline-block;width:14px;height:14px;border:2px solid #fff;border-right-color:transparent;border-radius:50%;margin-right:10px;vertical-align:-2px;animation:t .8s linear infinite}@keyframes t{to{transform:rotate(1turn)}}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid var(--line);z-index:4}
+nav button{flex:1;border:0;border-radius:0;min-height:64px;padding:7px 2px;color:var(--sub);font-size:12px;display:grid;justify-items:center;gap:2px;background:none}
+nav svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}nav button[aria-current=page]{color:var(--main)}nav button[aria-current=page] svg{fill:var(--sun)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
-<header><h1>としょまち</h1></header>
+<header><div class="top"><h1>としょまち</h1><p id="sum"></p></div><div id="spines" aria-hidden="true"></div></header>
 <main>
-<section id="t-books"><h2>本をさがして登録</h2>
-<form id="f-book"><input id="q" aria-label="書名・著者名・ISBN" placeholder="書名・著者名・ISBN"><button class="go">さがす</button></form>
-<div id="found"></div>
-<details><summary>ISBNでまとめて登録</summary><p class="sub">1行に1冊、「ISBN 書名／著者／発売日」の形で貼ってください。ISBNだけでも登録できます。</p><form id="f-many"><textarea id="many" rows="5" aria-label="ISBNの一覧"></textarea><button class="go">まとめて登録</button></form></details>
-<h2>登録した本</h2><div id="books"></div></section>
+<section id="t-books">
+<form id="f-book"><input id="q" aria-label="書名・著者名・ISBN" placeholder="書名・著者名・ISBNでさがす"><button class="go">さがす</button></form>
+<div id="found"></div><div id="books"></div>
+<details><summary>ISBNでまとめて登録</summary><p class="sub">1行に1冊、「ISBN 書名／著者／発売日」の形で貼ってください。ISBNだけでも登録できます。</p><form id="f-many"><textarea id="many" rows="5" aria-label="ISBNの一覧"></textarea><button class="go">まとめて登録</button></form></details></section>
 <section id="t-authors" hidden><h2>お気に入りの作家</h2>
 <form id="f-author"><input id="qa" aria-label="作家名" placeholder="作家名"><button class="go">さがす</button></form>
 <div id="cands" class="act"></div><div id="authors"></div><h2>新刊・発売予定</h2><p class="sub">自動で入荷待ちに入ります。図書館に入ったらメールします。</p><div id="news"></div></section>
-<section id="t-rec" hidden><h2>おすすめ</h2><p class="warn" id="rec-off">楽天ブックスのキーを入れると使えます。設定の「楽天ブックスを使う」から入れてください。</p>
+<section id="t-rec" hidden><h2>おすすめ</h2><p class="warn" id="rec-off">今は使えません。楽天ブックスのキーが必要ですが、楽天側で新しい登録が止まっています。「好きな本」は先に入れておけます。</p>
 <div class="two"><button class="go" id="r-novel">小説</button><button class="go" id="r-practical">実用書</button></div>
-<p class="sub">登録した本・作家と「好き」から選び、図書館に今ある本を先に出します。</p><div id="recs"></div><details><summary id="like-n">好きな本</summary><p class="sub">「本」の検索結果で「読んで好きだった」を押すと、ここに入ります。</p><div id="likes"></div></details></section>
+<p class="sub">登録した本・作家と「好き」から選び、図書館に今ある本を先に出します。</p><div id="recs"></div><h2 id="like-n">好きな本</h2><p class="sub">「本」の検索結果で「読んで好きだった」を押すと、ここに入ります。</p><div id="likes"></div></section>
 <section id="t-set" hidden><h2>設定</h2><div id="status"></div>
-<form id="f-set" style="display:block" autocomplete="off">
+<h2>通知</h2><p id="now"></p><div class="act"><button id="b-daily"></button><button id="b-mail">テストメール</button><button id="b-now">今すぐチェック</button></div>
+<p class="sub">毎朝7時台に確認し、入荷か新刊があった日だけメールします。</p>
+<h2>キー</h2><form id="f-set" style="display:block" autocomplete="off">
 <label for="s4">Google ブックス APIキー</label><input id="s4" autocomplete="off" autocapitalize="off" autocorrect="off">
 <label for="s3">カーリル アプリケーションキー</label><input id="s3" type="password" autocomplete="off">
 <details><summary>楽天ブックスを使う（任意）</summary><label for="s1">楽天 アプリケーションID</label><input id="s1" autocomplete="off" autocapitalize="off" autocorrect="off">
 <label for="s2">楽天 アクセスキー</label><input id="s2" autocomplete="off" autocapitalize="off" autocorrect="off"></details>
 <p class="sub">変えたい欄だけ入れてください。保存後は表示されません。</p>
 <button class="go">保存して接続テスト</button></form><div id="test"></div>
-<h2>通知</h2><p id="now"></p><div class="act"><button id="b-daily"></button><button id="b-mail">テストメール</button><button id="b-now">今すぐチェック</button></div>
-<p class="sub">毎朝7時台に確認し、入荷か新刊があった日だけメールします。</p>
 <details><summary>新刊さがしの中身を見る</summary><p class="sub">登録した作家について、情報元から返ってきた本を新しい順に出します。</p><button id="b-look">調べる</button><div id="look"></div></details>
 <p><a id="sheet" href="#">保存データ（スプレッドシート）を開く</a></p>
-<p class="sub">蔵書情報：<a href="https://calil.jp/">カーリル</a>　書籍情報：<a id="src" href="https://developers.rakuten.com/"></a></p><p class="sub" id="ver"></p></section>
-</main><div id="msg" role="status" hidden></div>
-<nav><button data-t="books">本</button><button data-t="authors">作家</button><button data-t="rec">おすすめ</button><button data-t="set">設定</button></nav>
+<p class="sub">蔵書情報：<a href="https://calil.jp/">カーリル</a>　書籍情報：<a id="src" href="https://books.google.co.jp/"></a><br>表紙：<a href="https://ndlsearch.ndl.go.jp/">国立国会図書館サーチ</a>の書影API（データ提供：出版情報登録センター）</p><p class="sub" id="ver"></p></section>
+</main><dialog id="dlg"><div class="dlg" id="dlg-in"></div></dialog><div id="msg" role="status" hidden></div>
+<nav><button data-t="books"><svg viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.500 3.500 4.500v13C7 17.500 10 18 12 19.500c2-1.500 5-2 8.500-2v-13C17 4.500 14 5 12 6.500zM12 6.500v13"/></svg>本</button><button data-t="authors"><svg viewBox="0 0 24 24"><path d="M4 20l1-4.500L16.500 4a2 2 0 0 1 3 3L8 18.500zM14.500 6l3 3"/></svg>作家</button><button data-t="rec"><svg viewBox="0 0 24 24"><path d="M12 3.500l2.600 5.400 5.900.8-4.300 4.100 1 5.900L12 16.900l-5.200 2.800 1-5.900L3.500 9.700l5.900-.8z"/></svg>おすすめ</button><button data-t="set"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>設定</button></nav>
 <script>{
+const FIRST=/*STATE*/null;
 const $=i=>document.getElementById(i);let S=null,timer;
 const call=(fn,...a)=>new Promise((ok,ng)=>google.script.run.withSuccessHandler(ok).withFailureHandler(ng).api(fn,a));
-const say=(t,keep)=>{clearTimeout(timer);$('msg').textContent=t;$('msg').hidden=!t;if(t&&!keep)timer=setTimeout(()=>$('msg').hidden=true,5000)};
-const run=async(btn,wait,job)=>{if(btn)btn.disabled=true;say(wait,true);try{const r=await job();say(typeof r==='string'?r:'')}catch(e){say(String(e.message||e).replace(/^.*?Error: /,''),false)}finally{if(btn)btn.disabled=false}};
+const say=(t,busy)=>{clearTimeout(timer);$('msg').textContent=t;$('msg').hidden=!t;$('msg').className=busy?'busy':'';if(t&&!busy)timer=setTimeout(()=>$('msg').hidden=true,4000)};
+const why=e=>String(e.message||e).replace(/^.*?Error: /,'');
+const run=async(btn,wait,job)=>{if(btn)btn.disabled=true;say(wait,true);try{const r=await job();say(typeof r==='string'?r:'')}catch(e){say(why(e))}finally{if(btn)btn.disabled=false}};
 const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c.filter(x=>x!=null));return e};
 const safe=u=>/^https:\/\//.test(u||'')?u:'';
+const sig=s=>JSON.stringify([s.books,s.authors,s.news,s.likes.map(r=>r.ISBN)].map(l=>l.map(r=>typeof r==='string'?r:{...r,_row:0})));
+/* 画面を先に変え、保存は裏で順番に行う。失敗したら保存済みの内容に戻す */
+let line=Promise.resolve(),left=0;
+const later=(fn,...a)=>{left++;line=line.then(()=>call(fn,...a)).then(r=>{if(--left===0&&r){const s=r.state||r;if(s.books&&sig(s)!==sig(S))draw(s)}return r},async e=>{left--;say('保存できませんでした。'+why(e));try{draw(await call('state'))}catch(_){}});return line};
+const TINT=['#0b4f8a','#c2412d','#17683a','#7a3e9d','#b86a00','#0f7173','#a3245c','#3d4a5c'];
+const tint=k=>TINT[[...String(k)].reduce((n,c,i)=>n+c.charCodeAt(0)*(i+3),0)%TINT.length];
 const i10=s=>{if(!s.startsWith('978'))return s;const d=s.slice(3,12);let n=0;for(let i=0;i<9;i++)n+=d[i]*(10-i);const c=(11-n%11)%11;return d+(c===10?'X':c)};
-const card=(b,acts,extra)=>{ const links=el('p',{className:'sub'});links.append(el('a',{href:'https://www.books.or.jp/book-details/'+b.isbn,textContent:'あらすじを見る'}),'　');links.append(el('a',{href:'https://calil.jp/book/'+i10(b.isbn),textContent:'図書館の状況を見る（カーリル）'}));
- return el('div',{className:'b'},el('div',{},el('strong',{textContent:b.title}),el('span',{className:'sub',textContent:[b.author,b.publisher,b.date].filter(Boolean).join('・')}),extra,links,el('div',{className:'act'},...acts)))};
-const btn=(t,c,f)=>{const b=el('button',{type:'button',textContent:t,className:c});b.onclick=()=>f(b);return b};
-const has=i=>S&&S.books.some(b=>b.ISBN===i);
-const regBtn=(b,label)=>{const x=btn(has(b.isbn)?(S.books.find(r=>r.ISBN===b.isbn)['自分']==='借りた'?'借りた本':'登録済み'):label||'入荷を待つ','go',y=>run(y,'登録して図書館を確認中…',async()=>{const r=await call('addBook',b);draw(r.state);x.textContent='登録済み';setTimeout(()=>x.disabled=true);return r.note?'登録しました。'+r.note:'登録しました'}));x.disabled=has(b.isbn);return x};
-const likeBtn=b=>S.likes.some(r=>r.ISBN===b.isbn)?[]:[btn('読んで好きだった','',y=>run(y,'覚えています…',async()=>{draw(await call('rate',b,true));setTimeout(()=>y.remove());return '好きな本に加えました'}))];
 const names=s=>String(s||'').split('/').map(x=>x.trim()).filter(Boolean);
+const pic={};
+const cov=b=>{const c=el('div',{className:'cov'+(pic[b.isbn]===1?' ok':'')},el('b',{textContent:b.title}),el('i',{textContent:names(b.author)[0]||''}));c.style.background=tint(b.isbn);
+ if(pic[b.isbn]!==0){const m=el('img',{alt:'',loading:'lazy',decoding:'async',referrerPolicy:'no-referrer'}),no=()=>{pic[b.isbn]=0;c.classList.remove('ok');m.remove()};m.onload=()=>{if(m.naturalWidth<40)return no();pic[b.isbn]=1;c.classList.add('ok')};m.onerror=no;m.src='https://ndlsearch.ndl.go.jp/thumbnail/'+b.isbn+'.jpg';c.append(m)}return c};
+const card=(b,acts,extra)=>el('div',{className:'b'},cov(b),el('div',{},el('strong',{textContent:b.title}),el('span',{className:'sub',textContent:[b.author,b.publisher,b.date].filter(Boolean).join('・')}),extra,
+ el('p',{className:'lk'},el('a',{href:'https://www.books.or.jp/book-details/'+b.isbn,textContent:'あらすじを見る'}),el('a',{href:'https://calil.jp/book/'+i10(b.isbn),textContent:'図書館の状況を見る（カーリル）'})),el('div',{className:'act'},...acts)));
+const btn=(t,c,f)=>{const b=el('button',{type:'button',textContent:t,className:c});b.onclick=()=>f(b);return b};
+const shut=()=>{if($('dlg').open)$('dlg').close()};
+const open=(b,acts,extra)=>{$('dlg-in').replaceChildren(btn('閉じる','quiet x',shut),el('div',{style:'clear:both'}),card(b,acts,extra));$('dlg').showModal()};
+$('dlg').onclick=e=>{if(e.target===$('dlg'))shut()};
+const shelf=(l,acts,note)=>el('div',{className:'shelf'},...l.map(r=>{const b=from(r),x=el('button',{type:'button'},cov(b),el('span',{textContent:b.title}),el('em',{textContent:note(r)}));x.onclick=()=>open(b,acts(r),st(note(r)));return x}));
+const has=i=>S.books.find(b=>b.ISBN===i);
+const row=b=>({ISBN:b.isbn,'書名':b.title,'著者':b.author,URL:b.url||'','発売日':b.date||'','状態':'未確認','通知済み':'','予約URL':'','自分':'','自分の日付':''});
+const regBtn=(b,label)=>{const h=has(b.isbn),x=btn(h?(h['自分']==='借りた'?'借りた本':'登録済み'):label||'入荷を待つ','go',()=>{x.disabled=true;x.textContent='登録済み';S.books.unshift(row(b));draw(S);say('登録しました。図書館を確認しています…',true);later('addBook',b,true);later('checkBook',b.isbn).then(r=>{if(!r)return;const g=r.state.books.find(k=>k.ISBN===b.isbn);say(r.note||(g&&held(g)?'図書館にあります！':'入荷待ちに入れました'))})});x.disabled=!!h;return x};
+const likeBtn=b=>S.likes.some(r=>r.ISBN===b.isbn)?[]:[btn('読んで好きだった','',y=>{y.remove();like(b)})];
+const like=b=>{S.likes=S.likes.filter(r=>r.ISBN!==b.isbn);S.likes.unshift(row(b));draw(S);later('rate',b,true);say('好きな本に加えました')};
 const authBtn=b=>names(b.author).slice(0,1).filter(n=>!S.authors.some(a=>a['作家名']===n)).map(n=>btn(n+' の新刊も通知','',y=>run(y,'作家を登録中…',async()=>{draw(await call('addAuthor',n));setTimeout(()=>y.remove());return n+' を登録しました'})));
 const from=r=>({isbn:r.ISBN,title:r['書名'],author:r['著者'],url:r['URL'],date:r['発売日']});
 const st=(t,on)=>el('div',{},el('span',{className:'st'+(on?' in':''),textContent:t}));
 const empty=t=>el('p',{className:'sub',textContent:t});
-function draw(s){S=s;const ro=s.source==='楽天ブックス';$('rec-off').hidden=ro;$('r-novel').disabled=$('r-practical').disabled=!ro;
- const mark=(t,c,r,m,done)=>btn(t,c,y=>run(y,'記録中…',async()=>{draw(await call('setMine',r.ISBN,m));return done}));
- const del=r=>btn('削除','quiet',y=>{if(y.dataset.sure)return run(y,'削除中…',async()=>{draw(await call('removeBook',r.ISBN));return '削除しました'});y.dataset.sure=1;y.textContent='もう一度押すと削除'});
- const held=r=>r['状態']!=='未所蔵'&&r['状態']!=='未確認',day=r=>String(r['自分の日付']||'').slice(5).replace('-','/').replace(/\b0/g,'');
- const G=[['図書館にあります',r=>!r['自分']&&held(r),r=>card(from(r),[/^https?:\/\//.test(r['予約URL'])?el('a',{className:'btn',href:r['予約URL'],textContent:'予約ページを開く'}):null,mark('予約した','',r,'予約中','予約中にしました'),mark('借りた','',r,'借りた','借りた本に移しました'),del(r)].filter(Boolean),st(r['状態'],true))],
-  ['予約中',r=>r['自分']==='予約中',r=>card(from(r),[mark('借りた','go',r,'借りた','借りた本に移しました'),mark('予約をやめた','quiet',r,'','予約中を外しました')],el('div',{},el('span',{className:'st mine',textContent:'予約中（'+day(r)+'に記録）'}),el('p',{className:'sub',textContent:'図書館：'+r['状態']})))],
-  ['入荷待ち',r=>!r['自分']&&!held(r),r=>card(from(r),[del(r)],st(r['状態']==='未確認'?'未確認':'入荷待ち'))]];
- const out=[];G.forEach(([t,f,c])=>{const l=s.books.filter(f);if(l.length)out.push(el('h3',{textContent:t+'（'+l.length+'冊）'}),...l.map(c))});
- const old=s.books.filter(r=>r['自分']==='借りた').sort((a,b)=>a['自分の日付']<b['自分の日付']?1:-1);
+const held=r=>r['状態']!=='未所蔵'&&r['状態']!=='未確認',day=r=>String(r['自分の日付']||'').slice(5).replace('-','/').replace(/\b0/g,'');
+const mark=(t,c,r,m,done)=>btn(t,c,()=>{shut();r['自分']=m;r['自分の日付']=m?new Date().toLocaleDateString('sv-SE'):'';draw(S);later('setMine',r.ISBN,m);say(done)});
+const del=r=>btn('削除','quiet',y=>{if(!y.dataset.sure){y.dataset.sure=1;y.textContent='もう一度押すと削除';return}shut();S.books=S.books.filter(b=>b.ISBN!==r.ISBN);draw(S);later('removeBook',r.ISBN);say('削除しました')});
+const head=(t,n)=>el('h3',{},t,el('small',{textContent:n+'冊'}));
+const person=(t,b)=>{const i=el('i',{textContent:t[0]||''});i.style.background=tint(t);return el('div',{className:'row'},i,el('span',{textContent:t}),b)};
+function draw(s){S=s;const ro=s.source==='楽天ブックス',B=s.books,here=B.filter(r=>!r['自分']&&held(r)),mine=B.filter(r=>r['自分']==='予約中'),wait=B.filter(r=>!r['自分']&&!held(r)),old=B.filter(r=>r['自分']==='借りた').sort((a,b)=>a['自分の日付']<b['自分の日付']?1:-1);
+ $('sum').replaceChildren(...[['図書館に',here.length,here.length?'hot':''],['予約中',mine.length,''],['入荷待ち',wait.length,'']].map(([t,n,c])=>el('span',{className:c},el('b',{textContent:n}),t)));
+ $('spines').replaceChildren(...Array.from({length:26},(_,i)=>{const r=[...here,...mine,...wait,...old][i],x=el('i'),k=r?r.ISBN:'';x.style.height=(r?34+[...k].reduce((n,c)=>n+ +c,0)*7%22:24+i*11%16)+'px';x.style.background=r?(tint(k)==='#0b4f8a'?'#ffd84a':tint(k)):'rgba(255,255,255,.14)';return x}));
+ const out=[];
+ if(here.length)out.push(el('div',{className:'hall'},head('図書館にあります',here.length),...here.map(r=>card(from(r),[/^https?:\/\//.test(r['予約URL'])?el('a',{className:'btn',href:r['予約URL'],textContent:'予約ページを開く'}):null,mark('予約した','',r,'予約中','予約中にしました'),mark('借りた','',r,'借りた','借りた本に移しました'),del(r)].filter(Boolean),st(r['状態'],true)))));
+ if(mine.length)out.push(head('予約中',mine.length),...mine.map(r=>card(from(r),[mark('借りた','go',r,'借りた','借りた本に移しました'),mark('予約をやめた','quiet',r,'','予約中を外しました')],el('div',{},el('span',{className:'st mine',textContent:'予約中（'+day(r)+'に記録）'}),el('p',{className:'sub',textContent:'図書館：'+r['状態']})))));
+ if(wait.length)out.push(head('入荷待ち',wait.length),shelf(wait,r=>[del(r)],r=>r['状態']==='未確認'?'これから確認':r['発売日']?r['発売日']+' 発売':'入荷待ち'));
  if(!out.length)out.push(empty('待っている本はありません。上でさがして「入荷を待つ」を押してください。'));
- if(old.length){const d=el('details',{open:!!($('old')&&$('old').open),id:'old'},el('summary',{textContent:'借りた本（'+old.length+'冊）'}),...old.map(r=>card(from(r),[mark('一覧に戻す','quiet',r,'','一覧に戻しました'),del(r)],st(day(r)+'に記録'))));out.push(d)}
+ if(old.length)out.push(el('details',{open:!!($('old')&&$('old').open),id:'old'},el('summary',{textContent:'借りた本（'+old.length+'冊）'}),shelf(old,r=>[...likeBtn(from(r)),mark('一覧に戻す','quiet',r,'','一覧に戻しました'),del(r)],r=>day(r)+'に記録')));
  $('books').replaceChildren(...out);
- $('like-n').textContent='好きな本（'+s.likes.length+'冊）';$('likes').replaceChildren(...s.likes.map(r=>el('div',{className:'row'},el('span',{textContent:r['書名']+(r['著者']?'　'+r['著者']:'')}),btn('外す','quiet',y=>run(y,'外しています…',async()=>{draw(await call('unrate',r.ISBN));return '外しました'})))));
- $('authors').replaceChildren(...s.authors.map(a=>el('div',{className:'row'},el('span',{textContent:a['作家名']}),btn('解除','quiet',y=>run(y,'解除中…',async()=>{draw(await call('removeAuthor',a['作家名']));return '解除しました'})))));
- $('news').replaceChildren(...(s.news.length?s.news.map(r=>{const b=from(r);b.author=b.author||r['作家'];return card(b,[regBtn(b)])}):[empty(s.authors.length?'今のところ、3か月以内の新刊は見つかっていません。':'作家を登録すると、ここに新刊が並びます。')]));
- const lines=[];if(!s.hasCalil)lines.push('はじめに、下にカーリルのキーを入れてください。');else if(!s.hasSource)lines.push('本と作家の検索に、Google ブックスのAPIキーを入れてください。');
- if(s.hasCalil&&!s.daily)lines.push('毎日の通知がオフです。下の「オンに切り替える」を押してください。');
- if(s.lastRun)lines.push('前回の確認：'+s.lastRun);if(s.lastError)lines.push('前回の問題：'+s.lastError);
- $('status').replaceChildren(...lines.map(t=>el('p',{className:'warn',textContent:t})));
- const rk=s.source==='楽天ブックス';$('s1').placeholder=$('s2').placeholder=rk?'保存済み':'未設定';$('s4').placeholder=s.hasGoogle?'保存済み':'未設定';$('s3').placeholder=s.hasCalil?'保存済み':'未設定';
+ $('like-n').textContent='好きな本（'+s.likes.length+'冊）';$('likes').replaceChildren(shelf(s.likes,r=>[btn('好きな本から外す','quiet',()=>{shut();S.likes=S.likes.filter(x=>x.ISBN!==r.ISBN);draw(S);later('unrate',r.ISBN);say('外しました')})],r=>names(r['著者'])[0]||''));
+ $('authors').replaceChildren(...s.authors.map(a=>person(a['作家名'],btn('解除','quiet',()=>{const n=a['作家名'];S.authors=S.authors.filter(x=>x!==a);S.news=S.news.filter(x=>x['作家']!==n);draw(S);later('removeAuthor',n);say(n+' を解除しました')}))));
+ $('news').replaceChildren(s.news.length?shelf(s.news.map(r=>({...r,'著者':r['著者']||r['作家']})),r=>[regBtn(from(r))],r=>r['発売日']||'発売日未定'):empty(s.authors.length?'今のところ、3か月以内の新刊は見つかっていません。':'作家を登録すると、ここに新刊が並びます。'));
+ const L=[];if(!s.hasCalil)L.push('はじめに、下にカーリルのキーを入れてください。');else if(!s.hasSource)L.push('本と作家の検索に、Google ブックスのAPIキーを入れてください。');
+ if(s.hasCalil&&!s.daily)L.push('毎日の通知がオフです。下の「オンに切り替える」を押してください。');if(s.stale)L.push('毎朝の自動確認が2日以上動いていません。通知を一度オフにして、オンに戻してください。');
+ if(s.lastError)L.push('前回の問題：'+s.lastError);
+ $('status').replaceChildren(...L.map(t=>el('p',{className:'warn',textContent:t})),...(s.lastRun?[empty('前回の確認：'+s.lastRun)]:[]));
+ $('rec-off').hidden=ro;$('r-novel').disabled=$('r-practical').disabled=!ro;
+ $('s1').placeholder=$('s2').placeholder=ro?'保存済み':'未設定';$('s4').placeholder=s.hasGoogle?'保存済み':'未設定';$('s3').placeholder=s.hasCalil?'保存済み':'未設定';
  $('now').replaceChildren('毎日の通知は今 ',el('span',{className:'st '+(s.daily?'on':'off'),textContent:s.daily?'オン':'オフ'}));$('b-daily').textContent=s.daily?'オフに切り替える':'オンに切り替える';$('b-daily').className=s.daily?'':'go';
- $('src').textContent=rk?'Supported by Rakuten Developers':'Google ブックス';$('src').href=rk?'https://developers.rakuten.com/':'https://books.google.co.jp/';
- $('ver').textContent='版：'+(s.version||'');
- $('sheet').href=safe(s.sheetUrl)||'#'}
+ $('src').textContent=ro?'Supported by Rakuten Developers':'Google ブックス';$('src').href=ro?'https://developers.rakuten.com/':'https://books.google.co.jp/';
+ $('ver').textContent='版：'+(s.version||'');$('sheet').href=safe(s.sheetUrl)||'#'}
 const show=t=>{document.querySelectorAll('main>section').forEach(x=>x.hidden=x.id!=='t-'+t);document.querySelectorAll('nav button').forEach(b=>b.dataset.t===t?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));scrollTo(0,0)};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
-$('f-book').onsubmit=e=>{e.preventDefault();document.activeElement.blur();run(e.submitter,'さがしています…',async()=>{const r=await call('searchBooks',$('q').value);$('found').replaceChildren(...(r.length?r.map(b=>card(b,[regBtn(b),...likeBtn(b),...authBtn(b)])):[empty('見つかりませんでした。言葉を短くしてみてください。')]))})};
+$('f-book').onsubmit=e=>{e.preventDefault();if(!$('q').value.trim())return;document.activeElement.blur();run(e.submitter,'さがしています…',async()=>{const r=await call('searchBooks',$('q').value);$('found').replaceChildren(el('div',{className:'row',style:'margin-top:14px'},el('span',{textContent:r.length+'件見つかりました'}),btn('結果を閉じる','quiet',()=>{$('found').replaceChildren();$('q').value=''})),...(r.length?r.map(b=>card(b,[regBtn(b),...likeBtn(b),...authBtn(b)])):[empty('言葉を短くしてみてください。')]))})};
 $('f-many').onsubmit=e=>{e.preventDefault();document.activeElement.blur();run(e.submitter,'登録して図書館を確認中…（30秒ほど）',async()=>{const r=await call('addMany',$('many').value);draw(r.state);$('many').value='';return r.message})};
-$('f-author').onsubmit=e=>{e.preventDefault();run(e.submitter,'さがしています…',async()=>{const r=await call('findAuthors',$('qa').value);$('cands').replaceChildren(...(r.length?r.map(n=>btn('＋ '+n,'',y=>run(y,'登録中…',async()=>{draw(await call('addAuthor',n));setTimeout(()=>y.remove());return n+' を登録しました'}))):[empty('見つかりませんでした。')]))})};
+$('f-author').onsubmit=e=>{e.preventDefault();if(!$('qa').value.trim())return;run(e.submitter,'さがしています…',async()=>{const r=await call('findAuthors',$('qa').value);$('cands').replaceChildren(...(r.length?r.map(n=>btn('＋ '+n,'',y=>run(y,'新刊を調べて登録中…',async()=>{draw(await call('addAuthor',n));setTimeout(()=>y.remove());return n+' を登録しました'}))):[empty('見つかりませんでした。')]))})};
 const rec=k=>run($('r-'+k),'選んで、図書館も確認しています…（30秒ほど）',async()=>{const r=await call('recommend',k);
- $('recs').replaceChildren(...(r.length?r.map(b=>{let c;c=card(b,[regBtn(b,b.held?'借りたい本に登録':''),btn('好き','',y=>run(y,'覚えています…',async()=>{draw(await call('rate',b,true));setTimeout(()=>y.disabled=true);return '好みに加えました'})),btn('違う','quiet',y=>run(y,'覚えています…',async()=>{await call('rate',b,false);c.remove();return '今後は出しません'}))],el('div',{},el('p',{className:'sub',textContent:b.why+(b.reviews?'・評価'+b.rating+'（'+b.reviews+'件）':'')}),st(b.library,b.held)));return c}):[empty('今回は見つかりませんでした。もう一度押してください。')]))});
+ $('recs').replaceChildren(...(r.length?r.map(b=>{let c;c=card(b,[regBtn(b,b.held?'借りたい本に登録':''),btn('好き','',y=>{y.disabled=true;like(b)}),btn('違う','quiet',()=>{c.remove();later('rate',b,false);say('今後は出しません')})],el('div',{},el('p',{className:'sub',textContent:b.why+(b.reviews?'・評価'+b.rating+'（'+b.reviews+'件）':'')}),st(b.library,b.held)));return c}):[empty('今回は見つかりませんでした。もう一度押してください。')]))});
 $('r-novel').onclick=()=>rec('novel');$('r-practical').onclick=()=>rec('practical');
 $('f-set').onsubmit=e=>{e.preventDefault();run(e.submitter,'保存してつないでいます…',async()=>{draw(await call('saveSettings',{googleKey:$('s4').value,rakutenId:$('s1').value,rakutenKey:$('s2').value,calilKey:$('s3').value}));e.target.reset();const r=await call('testSettings');$('test').replaceChildren(...r.map(x=>el('p',{className:x.ok?'':'warn',textContent:(x.ok?'OK　':'要確認　')+x.text})))})};
 $('b-daily').onclick=e=>run(e.target,'切り替え中…',async()=>{draw(await call('setDaily',!S.daily));return S.daily?'毎朝7時台に確認します':'通知をオフにしました'});
 $('b-mail').onclick=e=>run(e.target,'送信中…',()=>call('sendTestMail'));
 $('b-look').onclick=e=>run(e.target,'調べています…（1分ほどかかることがあります）',async()=>{const r=await call('inspectAuthors');$('look').replaceChildren(...(r.length?r.flatMap(a=>[el('h3',{textContent:a.name+'（'+a.total+'件・番号なし'+a.noIsbn+'件）'}),...(a.lines.length?a.lines.map(t=>el('p',{className:'sub',textContent:t})):[empty('何も返ってきませんでした。')])]):[empty('先に作家を登録してください。')]))});
 $('b-now').onclick=e=>run(e.target,'確認中…（1〜3分かかることがあります）',async()=>{draw(await call('checkNow'));return S.lastError?'一部確認できませんでした':'確認しました'});
-show('books');run(null,'読み込み中…',async()=>{draw(await call('state'));if(!S.hasCalil||!S.hasSource)show('set')});
+const begin=s=>{draw(s);if(!s.hasCalil||!s.hasSource)show('set')};
+show('books');if(FIRST)begin(FIRST);else run(null,'読み込み中…',async()=>begin(await call('state')));
 }</script></body></html>`;
 }
 // END toshomachi

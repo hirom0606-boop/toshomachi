@@ -1,0 +1,31 @@
+<style>#demo{background:#ffd43b;color:#17212b;padding:10px 16px;font-size:15px}#demo summary{min-height:44px;display:flex;align-items:center;font-weight:700;text-decoration:underline}#demo pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#17212b;padding:14px;border-radius:8px;font:15px/1.6 inherit;font-family:inherit;margin:4px 0 8px}</style>
+<div id="demo">これは見本です。本も作家も架空で、押しても保存や送信はされません。<details><summary>届くメールの見本を見る</summary><pre><b>【としょまち】入荷1冊・新刊1冊</b>
+
+■ 図書館に入りました
+
+『灯台守の手紙』水野 遥
+中央：貸出可
+予約：（図書館の予約ページ）
+図書館の状況（カーリル）：（本のページ）
+
+■ お気に入り作家の新刊（入荷待ちに自動で加えました）
+
+『坂の上の古書店』水野 遥
+発売日：2027.1
+あらすじ：（本の紹介ページ）</pre></details></div>
+<script>{
+const B=(n,t,a,d,s,p)=>({ISBN:'978400000'+(1000+n),'書名':t,'著者':a,'発売日':d,'状態':s,'自分':'','自分の日付':'','予約URL':s==='未所蔵'?'':'https://ndlsearch.ndl.go.jp/',URL:'https://ndlsearch.ndl.go.jp/',p});
+const all=[B(1,'灯台守の手紙','水野 遥','2026.10','未所蔵','見本出版'),B(2,'坂の上の古書店','水野 遥','2027.1','未所蔵','見本出版'),B(3,'暮らしを軽くする片づけ帖','川辺 正人','2026.8','中央：貸出中','見本社'),B(4,'雨音の探偵','真鍋 涼','2026.11','未所蔵','見本文庫'),B(5,'はじめての家庭菜園ノート','小田 みのり','2026.5','中央：貸出可','見本社'),B(6,'夜行列車の約束','真鍋 涼','2026.12','未所蔵','見本文庫')];
+const s={version:'見本',hasCalil:true,daily:true,lastRun:'12月27日 07:12',lastError:'',sheetUrl:'',books:[all[1],all[0],all[2],{...B(7,'港町のパン屋さん','小田 みのり','2026.4','中央：貸出中','見本社'),'自分':'予約中','自分の日付':'2026-12-20'},{...B(8,'冬の星図','真鍋 涼','2026.2','中央：貸出中','見本文庫'),'自分':'借りた','自分の日付':'2026-12-06'}],authors:[{'作家名':'水野 遥'}],news:[all[1],all[0]]};
+const conv=b=>({isbn:b.ISBN,title:b['書名'],author:b['著者'],date:b['発売日'],url:b.URL,publisher:b.p}),st=()=>JSON.parse(JSON.stringify(s)),find=i=>all.find(b=>b.ISBN===i),put=b=>{if(!s.books.some(x=>x.ISBN===b.ISBN))s.books.unshift(b)};
+const api={state:st,saveSettings:st,testSettings:()=>[{ok:true,text:'国会図書館サーチ：つながりました（見本）'},{ok:true,text:'カーリル：宇部市の図書館が見つかりました（見本）'}],
+setDaily:v=>(s.daily=v,st()),sendTestMail:()=>'見本なので送信していません',
+checkNow:()=>{const b=s.books.find(x=>x.ISBN===all[0].ISBN);if(b){b['状態']='中央：貸出可';b['予約URL']='https://ndlsearch.ndl.go.jp/'}s.lastRun='たった今（見本）';return st()},
+searchBooks:()=>all.slice(3).map(conv),addBook:b=>(put(find(b.isbn)),{state:st(),note:''}),setMine:(i,m)=>{const b=s.books.find(x=>x.ISBN===i);b['自分']=m;b['自分の日付']=m?'2026-12-27':'';return st()},removeBook:i=>(s.books=s.books.filter(b=>b.ISBN!==i),st()),
+findAuthors:()=>['真鍋 涼','小田 みのり'].filter(n=>!s.authors.some(a=>a['作家名']===n)),
+addAuthor:n=>{if(!s.authors.some(a=>a['作家名']===n)){s.authors.push({'作家名':n});const l=all.filter(b=>b['著者']===n&&b['発売日']>='2026.10');l.forEach(put);s.news=l.concat(s.news)}return st()},
+removeAuthor:n=>(s.authors=s.authors.filter(a=>a['作家名']!==n),s.news=s.news.filter(b=>b['著者']!==n),st())};
+window.google={script:{get run(){let ok=()=>{},p=new Proxy({},{get:(_,k)=>k==='withSuccessHandler'?f=>(ok=f,p):k==='withFailureHandler'?()=>p:(n,a)=>setTimeout(()=>ok(api[n](...a)),350)});return p}}};
+addEventListener('click',e=>{const a=e.target.closest('main a');if(a&&(a.closest('.b')||a.id==='sheet')){e.preventDefault();const m=document.getElementById('msg');m.textContent='見本なのでリンクは開きません';m.hidden=false;setTimeout(()=>m.hidden=true,2500)}},true);
+addEventListener('DOMContentLoaded',()=>{const k=document.getElementById('s3');k.disabled=true;new MutationObserver(()=>{if(k.placeholder!=='見本では入力不要')k.placeholder='見本では入力不要'}).observe(k,{attributes:true})});
+}</script>

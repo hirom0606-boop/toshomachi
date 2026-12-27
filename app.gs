@@ -4,7 +4,7 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-27.2';
+var VERSION = '2026-12-27.3';
 var CITY = { pref: '山口県', city: '宇部市' };
 var NDL_URL = 'https://ndlsearch.ndl.go.jp/api/opensearch';
 // 相手に負担をかけないよう、新刊情報（jpro）と国会図書館の蔵書だけに絞って探す
@@ -563,6 +563,7 @@ a.btn{display:inline-flex;align-items:center;min-height:44px;border-radius:8px;b
 h3{font-size:16px;margin:20px 0 0}summary{min-height:44px;padding:10px 0;font-weight:700;margin-top:16px}
 .st{display:inline-block;font-size:14px;margin-top:4px;padding:2px 8px;border-radius:4px;background:#eef0f2}
 .st.mine{background:var(--main);color:#fff;font-weight:600}
+.st.on{background:#17683a;color:#fff;font-weight:700}.st.off{background:#5d6875;color:#fff;font-weight:700}
 .st.in{background:var(--hit);color:#fff;font-weight:600}
 .row{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:4px 0}
 label{display:block;margin:12px 0 4px;font-weight:600}
@@ -585,7 +586,7 @@ nav button[aria-current=page]{color:var(--main);box-shadow:inset 0 3px var(--mai
 <label for="s3">カーリル アプリケーションキー</label><input id="s3" type="password" autocomplete="off">
 <p class="sub">保存後は表示されません。</p>
 <button class="go">保存して接続テスト</button></form><div id="test"></div>
-<h2>通知</h2><div class="act"><button id="b-daily"></button><button id="b-mail">テストメール</button><button id="b-now">今すぐチェック</button></div>
+<h2>通知</h2><p id="now"></p><div class="act"><button id="b-daily"></button><button id="b-mail">テストメール</button><button id="b-now">今すぐチェック</button></div>
 <p class="sub">毎朝7時台に確認し、入荷か新刊があった日だけメールします。</p>
 <p><a id="sheet" href="#">保存データ（スプレッドシート）を開く</a></p>
 <p class="sub">蔵書情報：<a href="https://calil.jp/">カーリル</a>　書籍情報：<a href="https://ndlsearch.ndl.go.jp/">国立国会図書館サーチ</a>のAPIを使用</p><p class="sub" id="ver"></p></section>
@@ -623,11 +624,11 @@ function draw(s){S=s;
  $('books').replaceChildren(...out);
  $('authors').replaceChildren(...s.authors.map(a=>el('div',{className:'row'},el('span',{textContent:a['作家名']}),btn('解除','quiet',y=>run(y,'解除中…',async()=>{draw(await call('removeAuthor',a['作家名']));return '解除しました'})))));
  $('news').replaceChildren(...(s.news.length?s.news.map(r=>{const b=from(r);b.author=b.author||r['作家'];return card(b,[regBtn(b)])}):[empty('作家を登録すると、ここに新刊が並びます。')]));
- const lines=[];if(!s.hasCalil)lines.push('はじめに、下にカーリルのキーを入れてください。');else if(!s.daily)lines.push('毎日の通知がオフです。下の「毎日の通知をオンにする」を押してください。');
+ const lines=[];if(!s.hasCalil)lines.push('はじめに、下にカーリルのキーを入れてください。');else if(!s.daily)lines.push('毎日の通知がオフです。下の「オンに切り替える」を押してください。');
  if(s.lastRun)lines.push('前回の確認：'+s.lastRun);if(s.lastError)lines.push('前回の問題：'+s.lastError);
  $('status').replaceChildren(...lines.map(t=>el('p',{className:'warn',textContent:t})));
  $('s3').placeholder=s.hasCalil?'保存済み':'未設定';
- $('b-daily').textContent=s.daily?'毎日の通知をオフにする':'毎日の通知をオンにする';$('b-daily').className=s.daily?'':'go';
+ $('now').replaceChildren('毎日の通知は今 ',el('span',{className:'st '+(s.daily?'on':'off'),textContent:s.daily?'オン':'オフ'}));$('b-daily').textContent=s.daily?'オフに切り替える':'オンに切り替える';$('b-daily').className=s.daily?'':'go';
  $('ver').textContent='版：'+(s.version||'');
  $('sheet').href=safe(s.sheetUrl)||'#'}
 const show=t=>{document.querySelectorAll('main>section').forEach(x=>x.hidden=x.id!=='t-'+t);document.querySelectorAll('nav button').forEach(b=>b.dataset.t===t?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));scrollTo(0,0)};

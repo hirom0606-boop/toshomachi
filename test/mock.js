@@ -19,9 +19,10 @@ UrlFetchApp:{fetch:u=>{const q=new URL(u),g=k=>q.searchParams.get(k);W.reqs.push
  const J=(i,a,d)=>({title:'楽本'+i,subTitle:'',author:a,isbn:'978'+String(4100000000+i),itemUrl:'https://books.rakuten.co.jp/'+i,salesDate:d,publisherName:'社',size:'文庫'});const y=new Date(Date.now()+9*36e5+20*864e5).toISOString();
  const D=y.slice(0,4)+'年'+y.slice(5,7)+'月'+y.slice(8,10)+'日頃';return R(200,{Items:au?[...(W.rx||[]).map(i=>J(i,'東野 圭吾',D)),J(1,'東野 圭吾/他 人',D),J(2,'東野 圭吾','2001年05月'),J(3,'東野 圭吾郎',D)]:[J(10,'山田 花子','2026年01月')]})}
  if(q.host.includes('www.googleapis')){if(W.rk!==200)return R(W.rk,{error:{message:'quota'}});if(!g('key'))return R(429,{});const a=/inauthor/.test(g('q')),H='東野圭吾';
+ if(W.noIsbn&&/intitle/.test(g('q'))&&/番号待ち/.test(g('q')))return R(200,{items:[{volumeInfo:{title:'番号待ち 上',authors:[H],publishedDate:jd(5),industryIdentifiers:[{type:'ISBN_13',identifier:'9784888888888'}]}}]});
  if(+g('startIndex')>0)return R(200,{totalItems:0});
  const L=a?[...W.extra,bk(1,[H,'他人'],-900),bk(2,[H],20),bk(3,['東野圭吾郎'],5),bk(4,[H],null)]:[bk(10,['山田花子'],-400),bk(11,['佐藤次郎'],-10)];
- return R(200,{items:L.flatMap(b=>[vol(b,1),vol(b)]).concat({volumeInfo:{title:'番号なし',industryIdentifiers:[{type:'OTHER',identifier:'KEIO:1'}]}})})}
+ return R(200,{items:L.flatMap(b=>[vol(b,1),vol(b)]).concat(W.noIsbn&&a?[{volumeInfo:{title:'番号待ち',authors:[H],publishedDate:jd(5),industryIdentifiers:[{type:'OTHER',identifier:'PKEY:1'}]}}]:[],{volumeInfo:{title:'中文版',authors:[H],publishedDate:jd(3),industryIdentifiers:[{type:'ISBN_13',identifier:'9789571368917'}]}},{volumeInfo:{title:'番号なし',industryIdentifiers:[{type:'OTHER',identifier:'KEIO:1'}]}})})}
  if(q.pathname==='/library')return R(200,'callback([{"systemid":"S_A","systemname":"宇部市","category":"MEDIUM"},{"systemid":"U_X","systemname":"大学","category":"UNIV"}]);');
  if(!g('session')){W.last=g('isbn').split(',');W.polls=0;return R(200,{session:'s',continue:1,books:{}})}
  W.polls++;const books={};W.last.forEach(i=>books[i]={S_A:W.err?{status:'Error'}:{status:'OK',reserveurl:'https://lib.example/r',libkey:W.held[i]?{中央:'貸出可'}:{}}});return R(200,{session:'s',continue:W.polls<2?1:0,books})}}};

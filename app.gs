@@ -4,7 +4,7 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-27.5';
+var VERSION = '2026-12-27.6';
 var CITY = { pref: '山口県', city: '宇部市' };
 var GOOGLE_URL = 'https://www.googleapis.com/books/v1/volumes';
 var RAKUTEN_URL = 'https://openapi.rakuten.co.jp/services/api/BooksBook/Search/20170404';
@@ -25,7 +25,8 @@ function doGet() {
 function api(name, args) {
   var list = { state: state, saveSettings: saveSettings, testSettings: testSettings, setDaily: setDaily,
     sendTestMail: sendTestMail, checkNow: checkNow, searchBooks: searchBooks, addBook: addBook, removeBook: removeBook,
-    setMine: setMine, findAuthors: findAuthors, addAuthor: addAuthor, removeAuthor: removeAuthor };
+    setMine: setMine, findAuthors: findAuthors, addAuthor: addAuthor, removeAuthor: removeAuthor,
+    inspectAuthors: inspectAuthors };
   if (!Object.prototype.hasOwnProperty.call(list, name)) throw new Error('この操作はできません');
   return list[name].apply(null, args || []);
 }
@@ -186,7 +187,22 @@ function rakuten_(q) {
 }
 
 /* ---------- Google ブックス（本の検索・新刊さがし） ---------- */
-function google_(q) {
+function google_(q) { return tidy_(googleRaw_(q)); }
+
+/** ISBNのない本を除き、同じ本が紙と電子で出たら、図書館に入る紙のほうだけ残す */
+function tidy_(list) {
+  var paper = {}, seen = {};
+  list = list.filter(function (b) { return b.isbn && b.title; });
+  list.forEach(function (b) { if (!b.ebook) paper[norm_(b.title)] = 1; });
+  return list.filter(function (b) {
+    if (seen[b.isbn] || (b.ebook && paper[norm_(b.title)])) return false;
+    return (seen[b.isbn] = true);
+  });
+}
+/** 日本で出た本だけ（ISBNが9784で始まる）。中国語版などの翻訳を除く */
+function japan_(list) { return list.filter(function (b) { return b.isbn.indexOf('9784') === 0; }); }
+
+function googleRaw_(q) {
   var key = props_().getProperty('GOOGLE_KEY');
   if (!key) throw new Error('Google ブックス：設定画面でAPIキーを入れてください');
   var param = { key: key, country: 'JP', printType: 'books', maxResults: 40 };
@@ -206,19 +222,12 @@ function google_(q) {
     if (code === 429) throw new Error('Google ブックス：今日の上限に達したか、混み合っています（429）' + why);
     throw new Error('Google ブックス：つながりませんでした（' + (code || '時間切れ') + '）。少し待ってからお試しください' + why);
   }
-  var list = (JSON.parse(text).items || []).map(function (it) {
+  return (JSON.parse(text).items || []).map(function (it) {
     var v = it.volumeInfo || {}, ids = v.industryIdentifiers || [], ebook = !!(it.saleInfo && it.saleInfo.isEbook);
     var isbn = ids.map(function (d) { return isbn13_(d.identifier); }).filter(Boolean)[0] || '';
     return { isbn: isbn, title: (v.title || '') + (v.subtitle ? ' ' + v.subtitle : ''), author: (v.authors || []).map(cleanName_).filter(Boolean).join('/'),
       url: String(v.infoLink || '').replace(/^http:/, 'https:'), date: v.publishedDate || '',
       publisher: [v.publisher, ebook ? '電子書籍の情報' : ''].filter(Boolean).join('・'), ebook: ebook };
-  }).filter(function (b) { return b.isbn && b.title; }); // ISBNがないと図書館で確認できない
-  // 同じ本が紙と電子の両方で出たら、図書館に入る紙のほうだけ残す
-  var paper = {}, seen = {};
-  list.forEach(function (b) { if (!b.ebook) paper[norm_(b.title)] = 1; });
-  return list.filter(function (b) {
-    if (seen[b.isbn] || (b.ebook && paper[norm_(b.title)])) return false;
-    return (seen[b.isbn] = true);
   });
 }
 
@@ -227,7 +236,7 @@ function person_(name) {
   name = String(name).replace(/"/g, '').trim();
   return /[\u3040-\u30ff\u4e00-\u9fff]/.test(name) ? name.replace(/[\s　]/g, '') : name;
 }
-function cleanName_(s) { return String(s || '').replace(/\//g, ' ').trim(); }
+function cleanName_(s) { return String(s || '').replace(/\//g, ' ').replace(/[\s　]*(ほか|\[ほか\])$/, '').trim(); }
 
 /** 相手の返事の冒頭を添える（原因を調べる手がかり） */
 function hint_(text) {
@@ -245,15 +254,26 @@ function isbn13_(s) {
   return t + (10 - sum % 10) % 10;
 }
 
-function searchBooks(word, kind) {
+function searchBooks(word) {
   word = String(word || '').trim();
   if (!word) return [];
   var isbn = /^[\d\-\sXx]+$/.test(word) ? isbn13_(word) : '';
-  if (useRakuten_()) return rakuten_(isbn ? { isbn: isbn } : kind === 'author' ? { author: word, sort: '-releaseDate' } : { title: word });
-  if (isbn) return google_({ q: 'isbn:' + isbn });
-  var list = google_({ q: kind === 'author' ? 'inauthor:"' + person_(word) + '"' : 'intitle:' + word });
-  return list.length ? list : google_({ q: word });
+  if (isbn) return useRakuten_() ? rakuten_({ isbn: isbn }) : google_({ q: 'isbn:' + isbn });
+  // 書名と著者の両方で探す。著者名そのものなら、その人の本を新しい順で先に出す
+  var byName, byTitle;
+  if (useRakuten_()) { byName = rakuten_({ author: word, sort: '-releaseDate' }); byTitle = rakuten_({ title: word }); }
+  else {
+    byName = googleRaw_({ q: 'inauthor:"' + person_(word) + '"', langRestrict: 'ja' });
+    byTitle = googleRaw_({ q: 'intitle:' + word, langRestrict: 'ja' });
+  }
+  var exact = byName.filter(function (b) { return wrote_(b, word); }).sort(newer_);
+  var list = japan_(tidy_(exact.concat(byTitle, byName)));
+  if (!list.length && !useRakuten_()) list = japan_(google_({ q: word, langRestrict: 'ja' }));
+  return list.slice(0, 40);
 }
+
+function wrote_(b, name) { return authors_(b.author).some(function (a) { return norm_(a) === norm_(name); }); }
+function newer_(a, b) { var x = parseDate_(a.date), y = parseDate_(b.date); return x === y ? 0 : x < y ? 1 : -1; }
 
 function norm_(s) { return String(s || '').replace(/[\s　・･,，.．]/g, '').toLowerCase(); }
 function authors_(s) { return String(s || '').split('/').map(function (a) { return a.trim(); }).filter(String); }
@@ -381,18 +401,48 @@ function findAuthors(word) {
 
 function searchRaw_(name) {
   if (useRakuten_()) return rakuten_({ author: name, sort: 'sales' });
-  return google_({ q: 'inauthor:' + person_(name) });
+  return japan_(google_({ q: 'inauthor:' + person_(name), langRestrict: 'ja' }));
 }
 
 function latestBy_(name) {
-  var list;
-  if (useRakuten_()) list = rakuten_({ author: name, sort: '-releaseDate' });
-  else {
-    var q = 'inauthor:"' + person_(name) + '"';
-    list = google_({ q: q, orderBy: 'newest' }).concat(google_({ q: q, orderBy: 'newest', startIndex: 40 }));
-  }
-  return list.filter(function (b) {
-    return authors_(b.author).some(function (a) { return norm_(a) === norm_(name); });
+  if (useRakuten_()) return rakuten_({ author: name, sort: '-releaseDate' }).filter(function (b) { return wrote_(b, name); });
+  return japan_(tidy_(gather_(name)));
+}
+
+/** 1つの探し方では新しい本が漏れるので、何通りかで集める */
+function gather_(name) {
+  var p = person_(name), all = [];
+  [{ q: 'inauthor:"' + p + '"', orderBy: 'newest' }, { q: 'inauthor:"' + p + '"', orderBy: 'newest', startIndex: 40 },
+    { q: 'inauthor:"' + p + '"' }, { q: '"' + p + '"', orderBy: 'newest' }].forEach(function (q) {
+    q.langRestrict = 'ja';
+    all = all.concat(googleRaw_(q));
+  });
+  all = all.filter(function (b) { return b.title && wrote_(b, name); });
+  // 新しいのにISBNがない本は、書名で探し直して番号を補う
+  var known = {}, tries = 0;
+  all.forEach(function (b) { if (b.isbn) known[norm_(b.title)] = 1; });
+  all.slice().sort(newer_).forEach(function (b) {
+    var t = norm_(b.title);
+    if (b.isbn || known[t] || !b.date || !recent_(b.date, -200) || tries >= 5) return;
+    tries++; known[t] = 1;
+    all = all.concat(googleRaw_({ q: 'intitle:"' + b.title.replace(/"/g, '') + '" ' + p }).filter(function (x) {
+      return x.isbn && wrote_(x, name) && norm_(x.title).indexOf(t) === 0;
+    }));
+  });
+  return all;
+}
+
+/** 新刊さがしで何が返ってきているかを見る（見落としの原因調べ用） */
+function inspectAuthors() {
+  return rows_('作家').slice(0, 5).map(function (r) {
+    var name = r['作家名'], all = (useRakuten_() ? latestBy_(name) : gather_(name)).sort(newer_), seen = {}, lines = [];
+    all.forEach(function (b) {
+      var k = b.isbn || norm_(b.title);
+      if (seen[k] || lines.length >= 8) return;
+      seen[k] = 1;
+      lines.push((b.date || '日付なし') + '　' + b.title.slice(0, 40) + '　' + (b.isbn || '番号なし') + (b.ebook ? '　電子' : ''));
+    });
+    return { name: name, total: all.length, noIsbn: all.filter(function (b) { return !b.isbn; }).length, lines: lines };
   });
 }
 
@@ -456,7 +506,8 @@ function dailyCheck() {
         locked_(function () {
           var seen = {};
           rows_('新刊').forEach(function (r) { seen[r['ISBN']] = 1; });
-          var fresh = found.filter(function (b) { return !seen[b.isbn]; });
+          // 日付のない本は記録せず、日付が付いてから判断する
+          var fresh = found.filter(function (b) { return !seen[b.isbn] && b.date; });
           watch_(fresh.filter(function (b) { return recent_(b.date, -200); }));
           add_('新刊', fresh.map(function (b) {
             var show = recent_(b.date, -200); // 古い本は対象外（掲載が遅れることがあるので長めに見る）
@@ -595,7 +646,7 @@ nav button[aria-current=page]{color:var(--main);box-shadow:inset 0 3px var(--mai
 <header><h1>としょまち</h1></header>
 <main>
 <section id="t-books"><h2>本をさがして登録</h2>
-<form id="f-book"><input id="q" aria-label="書名・著者名・ISBN" placeholder="書名・著者名・ISBN"><button class="go" name="k" value="title">書名で</button><button name="k" value="author">著者で</button></form>
+<form id="f-book"><input id="q" aria-label="書名・著者名・ISBN" placeholder="書名・著者名・ISBN"><button class="go">さがす</button></form>
 <div id="found"></div><h2>登録した本</h2><div id="books"></div></section>
 <section id="t-authors" hidden><h2>お気に入りの作家</h2>
 <form id="f-author"><input id="qa" aria-label="作家名" placeholder="作家名"><button class="go">さがす</button></form>
@@ -610,6 +661,7 @@ nav button[aria-current=page]{color:var(--main);box-shadow:inset 0 3px var(--mai
 <button class="go">保存して接続テスト</button></form><div id="test"></div>
 <h2>通知</h2><p id="now"></p><div class="act"><button id="b-daily"></button><button id="b-mail">テストメール</button><button id="b-now">今すぐチェック</button></div>
 <p class="sub">毎朝7時台に確認し、入荷か新刊があった日だけメールします。</p>
+<details><summary>新刊さがしの中身を見る</summary><p class="sub">登録した作家について、情報元から返ってきた本を新しい順に出します。</p><button id="b-look">調べる</button><div id="look"></div></details>
 <p><a id="sheet" href="#">保存データ（スプレッドシート）を開く</a></p>
 <p class="sub">蔵書情報：<a href="https://calil.jp/">カーリル</a>　書籍情報：<a id="src" href="https://developers.rakuten.com/"></a></p><p class="sub" id="ver"></p></section>
 </main><div id="msg" role="status" hidden></div>
@@ -645,7 +697,7 @@ function draw(s){S=s;
  if(old.length){const d=el('details',{open:!!($('old')&&$('old').open),id:'old'},el('summary',{textContent:'借りた本（'+old.length+'冊）'}),...old.map(r=>card(from(r),[mark('一覧に戻す','quiet',r,'','一覧に戻しました'),del(r)],st(day(r)+'に記録'))));out.push(d)}
  $('books').replaceChildren(...out);
  $('authors').replaceChildren(...s.authors.map(a=>el('div',{className:'row'},el('span',{textContent:a['作家名']}),btn('解除','quiet',y=>run(y,'解除中…',async()=>{draw(await call('removeAuthor',a['作家名']));return '解除しました'})))));
- $('news').replaceChildren(...(s.news.length?s.news.map(r=>{const b=from(r);b.author=b.author||r['作家'];return card(b,[regBtn(b)])}):[empty('作家を登録すると、ここに新刊が並びます。')]));
+ $('news').replaceChildren(...(s.news.length?s.news.map(r=>{const b=from(r);b.author=b.author||r['作家'];return card(b,[regBtn(b)])}):[empty(s.authors.length?'今のところ、3か月以内の新刊は見つかっていません。':'作家を登録すると、ここに新刊が並びます。')]));
  const lines=[];if(!s.hasCalil)lines.push('はじめに、下にカーリルのキーを入れてください。');else if(!s.hasSource)lines.push('本と作家の検索に、Google ブックスのAPIキーを入れてください。');
  if(s.hasCalil&&!s.daily)lines.push('毎日の通知がオフです。下の「オンに切り替える」を押してください。');
  if(s.lastRun)lines.push('前回の確認：'+s.lastRun);if(s.lastError)lines.push('前回の問題：'+s.lastError);
@@ -657,11 +709,12 @@ function draw(s){S=s;
  $('sheet').href=safe(s.sheetUrl)||'#'}
 const show=t=>{document.querySelectorAll('main>section').forEach(x=>x.hidden=x.id!=='t-'+t);document.querySelectorAll('nav button').forEach(b=>b.dataset.t===t?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));scrollTo(0,0)};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
-$('f-book').onsubmit=e=>{e.preventDefault();const k=e.submitter?e.submitter.value:'title';document.activeElement.blur();run(e.submitter,'さがしています…',async()=>{const r=await call('searchBooks',$('q').value,k);$('found').replaceChildren(...(r.length?r.map(b=>card(b,[regBtn(b),...authBtn(b)])):[empty('見つかりませんでした。言葉を短くしてみてください。')]))})};
+$('f-book').onsubmit=e=>{e.preventDefault();document.activeElement.blur();run(e.submitter,'さがしています…',async()=>{const r=await call('searchBooks',$('q').value);$('found').replaceChildren(...(r.length?r.map(b=>card(b,[regBtn(b),...authBtn(b)])):[empty('見つかりませんでした。言葉を短くしてみてください。')]))})};
 $('f-author').onsubmit=e=>{e.preventDefault();run(e.submitter,'さがしています…',async()=>{const r=await call('findAuthors',$('qa').value);$('cands').replaceChildren(...(r.length?r.map(n=>btn('＋ '+n,'',y=>run(y,'登録中…',async()=>{draw(await call('addAuthor',n));setTimeout(()=>y.remove());return n+' を登録しました'}))):[empty('見つかりませんでした。')]))})};
 $('f-set').onsubmit=e=>{e.preventDefault();run(e.submitter,'保存してつないでいます…',async()=>{draw(await call('saveSettings',{googleKey:$('s4').value,rakutenId:$('s1').value,rakutenKey:$('s2').value,calilKey:$('s3').value}));e.target.reset();const r=await call('testSettings');$('test').replaceChildren(...r.map(x=>el('p',{className:x.ok?'':'warn',textContent:(x.ok?'OK　':'要確認　')+x.text})))})};
 $('b-daily').onclick=e=>run(e.target,'切り替え中…',async()=>{draw(await call('setDaily',!S.daily));return S.daily?'毎朝7時台に確認します':'通知をオフにしました'});
 $('b-mail').onclick=e=>run(e.target,'送信中…',()=>call('sendTestMail'));
+$('b-look').onclick=e=>run(e.target,'調べています…（1分ほどかかることがあります）',async()=>{const r=await call('inspectAuthors');$('look').replaceChildren(...(r.length?r.flatMap(a=>[el('h3',{textContent:a.name+'（'+a.total+'件・番号なし'+a.noIsbn+'件）'}),...(a.lines.length?a.lines.map(t=>el('p',{className:'sub',textContent:t})):[empty('何も返ってきませんでした。')])]):[empty('先に作家を登録してください。')]))});
 $('b-now').onclick=e=>run(e.target,'確認中…（1〜3分かかることがあります）',async()=>{draw(await call('checkNow'));return S.lastError?'一部確認できませんでした':'確認しました'});
 show('books');run(null,'読み込み中…',async()=>{draw(await call('state'));if(!S.hasCalil||!S.hasSource)show('set')});
 }</script></body></html>`;

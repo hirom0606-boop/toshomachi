@@ -1,7 +1,7 @@
 // 楽天を使うときの試験
 const A=require('assert');const {c,W,P}=require('./mock.js')();
-c.saveSettings({calilKey:'c'});A.equal(c.state().hasRakuten,false);c.saveSettings({rakutenId:'i',rakutenKey:'k'});
-A(c.testSettings().every(x=>x.ok));A(!W.reqs.some(u=>u.includes('ndlsearch')));
+c.saveSettings({calilKey:'c'});A.equal(c.state().hasSource,false);c.saveSettings({rakutenId:'i',rakutenKey:'k'});
+A(c.testSettings().every(x=>x.ok));A(!W.reqs.some(u=>u.includes('www.googleapis')));
 const b=c.searchBooks('x','title')[0];A.equal(b.title,'楽本10');A.equal(c.addBook(b).state.books.length,1);
 A.equal(JSON.stringify(c.findAuthors('東野圭吾')),'["東野 圭吾","東野 圭吾郎"]');
 let s=c.addAuthor('東野 圭吾');A.equal(s.news.length,1);A.equal(s.books.length,2);c.dailyCheck();A.equal(W.mails.length,0);

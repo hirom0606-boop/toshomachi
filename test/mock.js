@@ -14,14 +14,15 @@ SpreadsheetApp:{create:()=>ss,openById:()=>ss,flush(){}},LockService:{getScriptL
 Utilities:{formatDate:f,sleep(){}},Session:{getEffectiveUser:()=>({getEmail:()=>'me@example.com'})},
 MailApp:{sendEmail:(t,s,b)=>{if(W.mailFail)throw Error('quota');W.mails.push({t,s,b})}},
 ScriptApp:{getProjectTriggers:()=>W.trig,deleteTrigger:t=>W.trig.splice(W.trig.indexOf(t),1),newTrigger:n=>{const o={timeBased:()=>o,everyDays:()=>o,atHour:()=>o,inTimezone:()=>o,create:()=>W.trig.push({getHandlerFunction:()=>n})};return o}},
-UrlFetchApp:{fetch:u=>{const q=new URL(u),g=k=>q.searchParams.get(k);W.reqs.push(u);if(q.host.includes('githubusercontent'))return R(W.gh||200,W.src);
+UrlFetchApp:{fetchAll:l=>l.map(x=>ctx.UrlFetchApp.fetch(x.url)),fetch:u=>{const q=new URL(u),g=k=>q.searchParams.get(k);W.reqs.push(u);if(q.host.includes('githubusercontent'))return R(W.gh||200,W.src);
  if(q.host.includes('rakuten')){if(W.rk!==200)return R(W.rk,'{"errors":{"errorMessage":"REFERRER"}}');const au=g('author');const gen=g('booksGenreId');if(/AI|GPT/.test(g('title')||''))return R(200,{Items:Array.from({length:12},(_,i)=>({title:'AI本'+i,author:'技'+i,isbn:'978'+String(4300000000+i),salesDate:jd(-100).replace('-','年')+'月',size:'単行本',booksGenreId:i>9?'001004001':'001005001'}))});if(gen)return R(200,{Items:Array.from({length:30},(_,i)=>({title:'推'+gen+'-'+i,subTitle:'',author:'著者'+i,isbn:'978'+String(4200000000+i+(+gen.slice(3,6))*1000),salesDate:'2020年01月',publisherName:'社',size:'文庫',booksGenreId:gen.length>6?gen:gen+'001',reviewAverage:'4.2',reviewCount:20}))});if(g('isbn'))return R(200,{Items:[{title:'楽本10',author:'山田 花子',isbn:g('isbn'),salesDate:'2026年01月',booksGenreId:'001004008/001019001'}]});
  const J=(i,a,d)=>({title:'楽本'+i,subTitle:'',author:a,isbn:'978'+String(4100000000+i),itemUrl:'https://books.rakuten.co.jp/'+i,salesDate:d,publisherName:'社',size:'文庫'});const y=new Date(Date.now()+9*36e5+20*864e5).toISOString();
  const D=y.slice(0,4)+'年'+y.slice(5,7)+'月'+y.slice(8,10)+'日頃';return R(200,{Items:au?[...(W.rx||[]).map(i=>J(i,'東野 圭吾',D)),J(1,'東野 圭吾/他 人',D),J(2,'東野 圭吾','2001年05月'),J(3,'東野 圭吾郎',D)]:[J(10,'山田 花子','2026年01月')]})}
  if(q.host.includes('www.googleapis')){if(W.rk!==200)return R(W.rk,{error:{message:'quota'}});if(!g('key'))return R(429,{});const a=/inauthor/.test(g('q')),H='東野圭吾';
  if(W.noIsbn&&/intitle/.test(g('q'))&&/番号待ち/.test(g('q')))return R(200,{items:[{volumeInfo:{title:'番号待ち 上',authors:[H],publishedDate:jd(5),industryIdentifiers:[{type:'ISBN_13',identifier:'9784888888888'}]}}]});
+ if(W.many)return R(200,{items:W.many(u)});
  if(+g('startIndex')>0)return R(200,{totalItems:0});
- if(W.books&&/inauthor/.test(g('q'))&&/^intitle/.test(g('q'))){W.aw=(W.aw||0)+1;return R(200,{items:W.books(g('q'))})}
+ if(W.books){W.aw=(W.aw||0)+1;return R(200,{items:W.books(g('q'))})}
  const one=/^isbn:(97840000000(\d\d))$/.exec(g('q'));if(one&&+one[2]<10)return R(200,{items:W.noPaper?[]:[vol(bk(+one[2],[H],20))]});
  const ti=/^intitle:"本(\d) <b>テスト"/.exec(g('q'));if(ti)return R(200,{items:[vol(bk(+ti[1],[H],20),1)]});
  const L=a?[...W.extra,bk(1,[H,'他人'],-900),bk(2,[H],20),bk(3,['東野圭吾郎'],5),bk(4,[H],null)]:[bk(10,['山田花子'],-400),bk(11,['佐藤次郎'],-10)];

@@ -24,24 +24,27 @@ c.rate({isbn:'9784111111111',title:'好本',author:'甲/乙/丙/丁'},true);c.ad
 A.equal(c.fans_().map(f=>f.name).join(),'東野圭吾,甲,乙,丙,戊');
 // 実用書
 W.reqs.length=0;let p=c.recommend('practical','プロジェクトマネジメント');A(p.length&&p.every(b=>b.genre==='実用:プロジェクトマネジメント'&&/分野：/.test(b.why)));A(W.reqs.some(u=>/intitle/.test(decodeURIComponent(u))));A.equal(c.state().myFields.length,0);
-c.recommend('practical','料理');A.equal(c.state().myFields.join(),'料理');c.recommend('practical','料理');A.equal(c.state().myFields.length,1);A.equal(c.removeField('料理').myFields.length,0);
+c.recommend('practical','園芸');A.equal(c.state().myFields.join(),'園芸');c.recommend('practical','園芸');A.equal(c.state().myFields.length,1);A.equal(c.removeField('園芸').myFields.length,0);
 c.rate(p[0],false);for(let i=0;i<20;i++)A(!c.recommend('practical','AI').some(b=>b.isbn===p[0].isbn));
 W.err=true;A(c.recommend('practical','AI').length);W.err=false;W.rk=403;A.throws(()=>c.recommend('novel'),/403/);A.throws(()=>c.recommend('practical','AI'),/403/);console.log('RECOMMEND GOOGLE OK')}
 
 {const {c}=require('./mock.js')();const y=c.today_();A(!c.unreleased_(y)&&!c.unreleased_(y.slice(0,7))&&!c.unreleased_(y.slice(0,4))&&!c.unreleased_('')&&!c.unreleased_('2020年1月'));A(c.unreleased_('2099年01月05日頃')&&c.unreleased_(c.dayFromNow_(1)));console.log('DATE OK')}
 
 {const {c,W}=require('./mock.js')();c.saveSettings({calilKey:'c',googleKey:'g'});
-A.throws(()=>c.recommend('award','ノーベル賞'),/賞を選んで/);
-// 一覧の形
 let n=0;for(const a of Object.keys(c.AWARDS))for(const y of Object.keys(c.AWARDS[a])){const l=c.AWARDS[a][y].split('|');n+=l.length;if(/本屋|このミス/.test(a))A.equal(l.length,10,y);l.forEach(x=>A(/^[^/]+\/[^/]+$/.test(x),x))}A.equal(n,50+40+15+15);
-A.equal(c.works_('直木賞').find(w=>w.title==='黒牢城').why.join('・'),'2022年本屋大賞 9位・第166回直木賞');
+const L=c.awardList();A.equal(L['本屋大賞'].map(g=>g.when.slice(0,4)).join(),'2026,2025,2024,2023,2022');A.equal(L['本屋大賞'][0].works[1].rank,2);
+A.equal(L['直木賞'].map(g=>g.when).slice(0,3).join(),'第175回直木賞（2026年上半期）,第174回直木賞（2025年下半期）,第172回直木賞（2024年下半期）');A(/第165回.*2021年上半期/.test(L['芥川賞'].at(-1).when));
 A(c.sameTitle_('ファイア・ドーム　上','ファイア・ドーム')&&c.sameTitle_('『石球城』殺人事件','「石球城」殺人事件')&&c.sameTitle_('楽園 上','楽園')&&!c.sameTitle_('楽園のカンヴァス','楽園')&&!c.sameTitle_('小説の書き方','小説'));
 A(c.samePerson_('河崎秋子','河﨑秋子')&&!c.samePerson_('朝井まかて','朝井リョウ')&&!c.samePerson_('小川糸','小川哲'));
-const all=[].concat(...Object.values(c.AWARDS).map(a=>Object.values(a).join('|').split('|')));let id=0;const ids={};
-W.books=q=>{const x=all.find(x=>x.endsWith('/'+/inauthor:"(.+?)"/.exec(q)[1])&&c.key_(x.split('/')[0])===c.key_(q.split(' inauthor')[0].replace(/intitle:/g,'')));if(!x)return[];const [t,a]=x.split('/');ids[t]=ids[t]||++id;
- const v=(k,tt,e)=>({volumeInfo:{title:tt,authors:[a],publishedDate:'2024-01',industryIdentifiers:[{type:'ISBN_13',identifier:'97845'+String(k*1000+ids[t]).padStart(8,'0')}]},saleInfo:{isEbook:e}});return[v(1,t),v(2,t+' (文庫)'),v(3,'別の本の話')]};
-for(const a of Object.keys(c.AWARDS))for(let i=0;i<8;i++){const l=c.recommend('award',a);A.equal(l.length,5,a);A(l.every(b=>b.why.includes(a.replace('賞',''))&&!/別の本/.test(b.title)&&!b.alts))}
-W.books=(f=>q=>{const r=f(q);r.forEach(v=>{const i=v.volumeInfo.industryIdentifiers[0].identifier;if(/文庫/.test(v.volumeInfo.title))W.held[i]=1});return r})(W.books);
-A(c.recommend('award','このミス').every(b=>b.held&&/文庫/.test(b.title)),'図書館にある版を出す');
-for(const w of c.works_('芥川賞').slice(2))c.rate({isbn:'97849999'+w.title.length+w.author.length+Math.random(),title:w.title,author:w.author},false);
-A.equal(c.recommend('award','芥川賞').length,2,'違うと答えた作品は出ない');console.log('AWARD OK')}
+const v=(i,t,a,d,e)=>({volumeInfo:{title:t,authors:[a],publishedDate:d,industryIdentifiers:[{type:'ISBN_13',identifier:i}]},saleInfo:{isEbook:!!e}});
+W.books=()=>[v('9784500000003','黒牢城 (角川文庫)','米澤穂信','2024-06'),v('9784500000001','黒牢城','米澤穂信','2021-06'),v('9784500000002','黒牢城の歩き方','別人','2022-01')];
+let r=c.addWork('黒牢城','米澤穂信');A.equal(r.state.books[0].ISBN,'9784500000001','なければ単行本');A.equal(r.state.books[0]['状態'],'未所蔵');
+c.removeBook('9784500000001');W.held['9784500000003']=1;r=c.addWork('黒牢城','米澤穂信');A(r.held);A.equal(r.state.books[0].ISBN,'9784500000003','図書館にある版');
+A.throws(()=>c.addWork('小説','野﨑まど'),/見つかりませんでした/);W.err=true;c.removeBook('9784500000003');A.equal(c.addWork('黒牢城','米澤穂信').state.books.length,1,'図書館に聞けなくても登録');console.log('AWARD OK')}
+
+{const {c,W}=require('./mock.js')();c.saveSettings({calilKey:'c',googleKey:'g'});
+W.many=q=>{const s=/startIndex=(\d+)/.exec(q);const o=+(s?s[1]:0);return Array.from({length:40},(_,i)=>{const k=o+i;return{volumeInfo:{title:'哲学'+k,authors:['著'+k],publishedDate:String(1990+k%36),industryIdentifiers:[{type:'ISBN_13',identifier:'97846'+String(k).padStart(8,'0')}]},saleInfo:{isEbook:k%5===0}}})};
+for(let k=0;k<160;k++)if(k%4===0)W.held['97846'+String(k).padStart(8,'0')]=1;
+const l=c.recommend('practical','哲学');A.equal(l.length,15);A(l.every(b=>b.held));A.equal(new Set(l.map(b=>b.title)).size,15);A(l.every(b=>+b.date>=+c.today_().slice(0,4)-20));
+W.held={};const m=c.recommend('practical','哲学');A.equal(m.length,5);A(m.every(b=>!b.held&&!b.ebook));
+console.log('FIELD OK')}

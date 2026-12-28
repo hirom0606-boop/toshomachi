@@ -21,6 +21,7 @@ UrlFetchApp:{fetch:u=>{const q=new URL(u),g=k=>q.searchParams.get(k);W.reqs.push
  if(q.host.includes('www.googleapis')){if(W.rk!==200)return R(W.rk,{error:{message:'quota'}});if(!g('key'))return R(429,{});const a=/inauthor/.test(g('q')),H='東野圭吾';
  if(W.noIsbn&&/intitle/.test(g('q'))&&/番号待ち/.test(g('q')))return R(200,{items:[{volumeInfo:{title:'番号待ち 上',authors:[H],publishedDate:jd(5),industryIdentifiers:[{type:'ISBN_13',identifier:'9784888888888'}]}}]});
  if(+g('startIndex')>0)return R(200,{totalItems:0});
+ if(W.books&&/inauthor/.test(g('q'))&&/^intitle/.test(g('q'))){W.aw=(W.aw||0)+1;return R(200,{items:W.books(g('q'))})}
  const one=/^isbn:(97840000000(\d\d))$/.exec(g('q'));if(one&&+one[2]<10)return R(200,{items:W.noPaper?[]:[vol(bk(+one[2],[H],20))]});
  const ti=/^intitle:"本(\d) <b>テスト"/.exec(g('q'));if(ti)return R(200,{items:[vol(bk(+ti[1],[H],20),1)]});
  const L=a?[...W.extra,bk(1,[H,'他人'],-900),bk(2,[H],20),bk(3,['東野圭吾郎'],5),bk(4,[H],null)]:[bk(10,['山田花子'],-400),bk(11,['佐藤次郎'],-10)];

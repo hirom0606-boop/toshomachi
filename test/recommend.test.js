@@ -29,3 +29,19 @@ c.rate(p[0],false);for(let i=0;i<20;i++)A(!c.recommend('practical','AI').some(b=
 W.err=true;A(c.recommend('practical','AI').length);W.err=false;W.rk=403;A.throws(()=>c.recommend('novel'),/403/);A.throws(()=>c.recommend('practical','AI'),/403/);console.log('RECOMMEND GOOGLE OK')}
 
 {const {c}=require('./mock.js')();const y=c.today_();A(!c.unreleased_(y)&&!c.unreleased_(y.slice(0,7))&&!c.unreleased_(y.slice(0,4))&&!c.unreleased_('')&&!c.unreleased_('2020年1月'));A(c.unreleased_('2099年01月05日頃')&&c.unreleased_(c.dayFromNow_(1)));console.log('DATE OK')}
+
+{const {c,W}=require('./mock.js')();c.saveSettings({calilKey:'c',googleKey:'g'});
+A.throws(()=>c.recommend('award','ノーベル賞'),/賞を選んで/);
+// 一覧の形
+let n=0;for(const a of Object.keys(c.AWARDS))for(const y of Object.keys(c.AWARDS[a])){const l=c.AWARDS[a][y].split('|');n+=l.length;if(/本屋|このミス/.test(a))A.equal(l.length,10,y);l.forEach(x=>A(/^[^/]+\/[^/]+$/.test(x),x))}A.equal(n,50+40+15+15);
+A.equal(c.works_('直木賞').find(w=>w.title==='黒牢城').why.join('・'),'2022年本屋大賞 9位・第166回直木賞');
+A(c.sameTitle_('ファイア・ドーム　上','ファイア・ドーム')&&c.sameTitle_('『石球城』殺人事件','「石球城」殺人事件')&&c.sameTitle_('楽園 上','楽園')&&!c.sameTitle_('楽園のカンヴァス','楽園')&&!c.sameTitle_('小説の書き方','小説'));
+A(c.samePerson_('河崎秋子','河﨑秋子')&&!c.samePerson_('朝井まかて','朝井リョウ')&&!c.samePerson_('小川糸','小川哲'));
+const all=[].concat(...Object.values(c.AWARDS).map(a=>Object.values(a).join('|').split('|')));let id=0;const ids={};
+W.books=q=>{const x=all.find(x=>x.endsWith('/'+/inauthor:"(.+?)"/.exec(q)[1])&&c.key_(x.split('/')[0])===c.key_(q.split(' inauthor')[0].replace(/intitle:/g,'')));if(!x)return[];const [t,a]=x.split('/');ids[t]=ids[t]||++id;
+ const v=(k,tt,e)=>({volumeInfo:{title:tt,authors:[a],publishedDate:'2024-01',industryIdentifiers:[{type:'ISBN_13',identifier:'97845'+String(k*1000+ids[t]).padStart(8,'0')}]},saleInfo:{isEbook:e}});return[v(1,t),v(2,t+' (文庫)'),v(3,'別の本の話')]};
+for(const a of Object.keys(c.AWARDS))for(let i=0;i<8;i++){const l=c.recommend('award',a);A.equal(l.length,5,a);A(l.every(b=>b.why.includes(a.replace('賞',''))&&!/別の本/.test(b.title)&&!b.alts))}
+W.books=(f=>q=>{const r=f(q);r.forEach(v=>{const i=v.volumeInfo.industryIdentifiers[0].identifier;if(/文庫/.test(v.volumeInfo.title))W.held[i]=1});return r})(W.books);
+A(c.recommend('award','このミス').every(b=>b.held&&/文庫/.test(b.title)),'図書館にある版を出す');
+for(const w of c.works_('芥川賞').slice(2))c.rate({isbn:'97849999'+w.title.length+w.author.length+Math.random(),title:w.title,author:w.author},false);
+A.equal(c.recommend('award','芥川賞').length,2,'違うと答えた作品は出ない');console.log('AWARD OK')}

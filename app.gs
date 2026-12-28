@@ -4,7 +4,7 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-28.4';
+var VERSION = '2026-12-28.5';
 var CITY = { pref: '山口県', city: '宇部市' };
 var GOOGLE_URL = 'https://www.googleapis.com/books/v1/volumes';
 var RAKUTEN_URL = 'https://openapi.rakuten.co.jp/services/api/BooksBook/Search/20170404';
@@ -187,6 +187,7 @@ function state() {
     authors: rows_('作家'),
     fields: FIELDS.map(function (f) { return f.name; }),
     myFields: myFields_(),
+    awards: Object.keys(AWARDS),
     covers: covers_(),
     coverless: coverless_().length,
     likes: rows_('好み').filter(function (r) { return r['評価'] === '好き'; }).reverse(),
@@ -721,14 +722,92 @@ function removeField(name) {
   return state();
 }
 
-/** 小説は kind='novel'、実用書は kind='practical' と分野。図書館に今ある本を先に、5冊まで返す */
+/** 小説は kind='novel'、実用書は kind='practical' と分野、賞は kind='award' と賞の名前。図書館に今ある本を先に、5冊まで返す */
 function recommend(kind, field) {
+  if (kind === 'award') return shelfFirst_(awarded_(String(field || '')));
   if (kind !== 'practical') return shelfFirst_(useRakuten_() ? novelRakuten_() : novelGoogle_());
   field = String(field || '').replace(/[\n"]/g, ' ').trim().slice(0, 30);
   if (!field) throw new Error('分野を選んでください');
   var list = practical_(field);
   if (list.length) saveField_(field);
   return shelfFirst_(list);
+}
+
+// 賞の結果（2026-12-28 に確認）。新しい結果が出たら足す。「書名/著者」を順位の順に並べる。直木賞・芥川賞は受賞作だけ
+var AWARDS = {
+  '本屋大賞': {
+    '2026年本屋大賞': 'イン・ザ・メガチャーチ/朝井リョウ|熟柿/佐藤正午|PRIZE―プライズ―/村山由佳|エピクロスの処方箋/夏川草介|暁星/湊かなえ|殺し屋の営業術/野宮有|ありか/瀬尾まいこ|探偵小石は恋しない/森バジル|失われた貌/櫻田智也|さよならジャバウォック/伊坂幸太郎',
+    '2025年本屋大賞': 'カフネ/阿部暁子|アルプス席の母/早見和真|小説/野﨑まど|禁忌の子/山口未桜|人魚が逃げた/青山美智子|spring/恩田陸|恋とか愛とかやさしさなら/一穂ミチ|生殖記/朝井リョウ|死んだ山田と教室/金子玲介|成瀬は信じた道をいく/宮島未奈',
+    '2024年本屋大賞': '成瀬は天下を取りにいく/宮島未奈|水車小屋のネネ/津村記久子|存在のすべてを/塩田武士|スピノザの診察室/夏川草介|レーエンデ国物語/多崎礼|黄色い家/川上未映子|リカバリー・カバヒコ/青山美智子|星を編む/凪良ゆう|放課後ミステリクラブ/知念実希人|君が手にするはずだった黄金について/小川哲',
+    '2023年本屋大賞': '汝、星のごとく/凪良ゆう|ラブカは静かに弓を持つ/安壇美緒|光のとこにいてね/一穂ミチ|爆弾/呉勝浩|月の立つ林で/青山美智子|君のクイズ/小川哲|方舟/夕木春央|宙ごはん/町田そのこ|川のほとりに立つ者は/寺地はるな|#真相をお話しします/結城真一郎',
+    '2022年本屋大賞': '同志少女よ、敵を撃て/逢坂冬馬|赤と青とエスキース/青山美智子|スモールワールズ/一穂ミチ|正欲/朝井リョウ|六人の嘘つきな大学生/浅倉秋成|夜が明ける/西加奈子|残月記/小田雅久仁|硝子の塔の殺人/知念実希人|黒牢城/米澤穂信|星を掬う/町田そのこ'
+  },
+  'このミス': {
+    'このミス2027年版 国内': '「石球城」殺人事件/北山猛邦|永遠の記憶/東野圭吾|ファイア・ドーム/辻村深月|月下の盤/睦月準也|機龍警察 漆黒社会/月村了衛|残火/辻堂ゆめ|盾と矛/方丈貴恵|楽園/夕木春央|ぼくらが夕闇を埋めた場所/松樹凛|造反有理 文革楼の殺人/稲羽白菟',
+    'このミス2026年版 国内': '失われた貌/櫻田智也|夜と霧の誘拐/笠井潔|禁忌の子/山口未桜|百年の時効/伏尾美紀|まぐさ桶の犬/若竹七海|ブレイクショットの軌跡/逢坂冬馬|神の光/北山猛邦|エレガンス/石川智健|目には目を/新川帆立|抹殺ゴスゴッズ/飛鳥部勝則',
+    'このミス2025年版 国内': '地雷グリコ/青崎有吾|冬期限定ボンボンショコラ事件/米澤穂信|檜垣澤家の炎上/永嶋恵美|少女には向かない完全犯罪/方丈貴恵|伯爵と三つの棺/潮谷験|日本扇の謎/有栖川有栖|法廷占拠 爆弾2/呉勝浩|バーニング・ダンサー/阿津川辰海|ぼくは化け物きみは怪物/白井智之|六色の蛹/櫻田智也',
+    'このミス2024年版 国内': '可燃物/米澤穂信|鵼の碑/京極夏彦|あなたが誰かを殺した/東野圭吾|エレファントヘッド/白井智之|アリアドネの声/井上真偽|木挽町のあだ討ち/永井紗耶子|君のクイズ/小川哲|世界でいちばん透きとおった物語/杉井光|鈍色幻視行/恩田陸|ちぎれた鎖と光の切れ端/荒木あかね'
+  },
+  '直木賞': {
+    '第175回直木賞': 'けんぐゎい/朝倉かすみ', '第174回直木賞': 'カフェーの帰り道/嶋津輝', '第172回直木賞': '藍を継ぐ海/伊与原新', '第171回直木賞': 'ツミデミック/一穂ミチ',
+    '第170回直木賞': 'ともぐい/河﨑秋子|八月の御所グラウンド/万城目学', '第169回直木賞': '極楽征夷大将軍/垣根涼介|木挽町のあだ討ち/永井紗耶子', '第168回直木賞': '地図と拳/小川哲|しろがねの葉/千早茜',
+    '第167回直木賞': '夜に星を放つ/窪美澄', '第166回直木賞': '黒牢城/米澤穂信|塞王の楯/今村翔吾', '第165回直木賞': 'テスカトリポカ/佐藤究|星落ちて、なお/澤田瞳子'
+  },
+  '芥川賞': {
+    '第175回芥川賞': 'ゾンビ回収婦/小砂川チト', '第174回芥川賞': '時の家/鳥山まこと|叫び/畠山丑雄', '第172回芥川賞': 'DTOPIA/安堂ホセ|ゲーテはすべてを言った/鈴木結生', '第171回芥川賞': 'サンショウウオの四十九日/朝比奈秋|バリ山行/松永K三蔵',
+    '第170回芥川賞': '東京都同情塔/九段理江', '第169回芥川賞': 'ハンチバック/市川沙央', '第168回芥川賞': 'この世の喜びよ/井戸川射子|荒地の家族/佐藤厚志', '第167回芥川賞': 'おいしいごはんが食べられますように/高瀬隼子',
+    '第166回芥川賞': 'ブラックボックス/砂川文次', '第165回芥川賞': '貝に続く場所にて/石沢麻依|彼岸花が咲く島/李琴峰'
+  }
+};
+
+/** 記号と空白を除いた書名。賞の一覧と検索結果を突き合わせるのに使う */
+function key_(t) { return String(t || '').replace(/[（(【〈][^）)】〉]*[）)】〉]/g, '').toLowerCase().replace(/[^0-9a-zぁ-んァ-ヶー一-龠々]/g, ''); }
+function sameTitle_(found, want) {
+  var a = key_(found), b = key_(want);
+  return a === b || (a.indexOf(b) === 0 && (b.length >= 4 || /^[上中下0-9]$/.test(a.slice(b.length))));
+}
+/** 﨑と崎のような字体の違いがあっても同じ人とみなす */
+function foldName_(s) {
+  var same = { '﨑': '崎', '髙': '高', '櫻': '桜', '澤': '沢', '嶋': '島', '濱': '浜', '濵': '浜', '惠': '恵', '德': '徳', '眞': '真', '邊': '辺', '邉': '辺', '齋': '斎', '齊': '斉', '廣': '広', '國': '国', '瀨': '瀬', '龍': '竜' };
+  return norm_(s).split('').map(function (c) { return same[c] || c; }).join('');
+}
+function samePerson_(found, want) {
+  return authors_(found).some(function (a) { return foldName_(a) === foldName_(want); });
+}
+/** 賞の作品を、重なりをまとめて返す */
+function works_(award) {
+  var all = {}, order = [];
+  Object.keys(AWARDS).forEach(function (name) {
+    Object.keys(AWARDS[name]).forEach(function (when) {
+      AWARDS[name][when].split('|').forEach(function (x, i) {
+        var k = key_(x.slice(0, x.lastIndexOf('/')));
+        if (!all[k]) { all[k] = { title: x.slice(0, x.lastIndexOf('/')), author: x.slice(x.lastIndexOf('/') + 1), in: {}, why: [] }; order.push(k); }
+        all[k].in[name] = 1;
+        all[k].why.push(when + (/直木賞|芥川賞/.test(name) ? '' : i ? ' ' + (i + 1) + '位' : ' 1位'));
+      });
+    });
+  });
+  return order.map(function (k) { return all[k]; }).filter(function (w) { return w.in[award]; });
+}
+function awarded_(award) {
+  if (!AWARDS[award]) throw new Error('賞を選んでください');
+  var known = {}, out = [], firstError = null;
+  ['本', '好み'].forEach(function (n) { rows_(n).forEach(function (r) { known[key_(r['書名'])] = 1; }); });
+  shuffle_(works_(award).filter(function (w) { return !known[key_(w.title)]; })).slice(0, 9).forEach(function (w) {
+    var words = w.title.split(/[^0-9A-Za-zぁ-んァ-ヶー一-龠々]+/).filter(String), found;
+    try {
+      found = useRakuten_() ? rakuten_({ title: words.join(' '), author: w.author })
+        : googleRaw_({ q: words.map(function (x) { return 'intitle:"' + x + '"'; }).join(' ') + ' inauthor:"' + w.author + '"' });
+    } catch (e) { firstError = firstError || e; return; }
+    // 単行本と文庫の両方を図書館で確かめる
+    var alts = japan_(tidy_(found)).filter(function (b) { return !b.ebook && sameTitle_(b.title, w.title) && samePerson_(b.author, w.author) && !unreleased_(b.date); }).slice(0, 4);
+    if (!alts.length) return;
+    alts.forEach(function (b) { b.why = w.why.join('・'); b.by = norm_(w.author); });
+    alts[0].alts = alts;
+    out.push(alts[0]);
+  });
+  if (!out.length && firstError) throw firstError;
+  return out;
 }
 
 function baseTitle_(t) { return norm_(String(t || '').replace(/[（(【〈][^）)】〉]*[）)】〉]/g, '')) || norm_(t); }
@@ -814,7 +893,14 @@ function practical_(field) {
 function shelfFirst_(list) {
   var out = list.slice(0, 24), got = {}, n = {};
   if (!out.length) return [];
-  try { got = calil_(out.map(function (b) { return b.isbn; })); } catch (e) { /* 確認できなくても、おすすめは出す */ }
+  try {
+    got = calil_([].concat.apply([], out.map(function (b) { return (b.alts || [b]).map(function (x) { return x.isbn; }); })));
+  } catch (e) { /* 確認できなくても、おすすめは出す */ }
+  out = out.map(function (b) {
+    var here = (b.alts || []).filter(function (x) { return got[x.isbn] && got[x.isbn].held; })[0] || b;
+    delete b.alts;
+    return here;
+  });
   out.forEach(function (b) {
     var g = got[b.isbn];
     b.held = !!(g && g.held);
@@ -1040,6 +1126,7 @@ nav svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;st
 <div id="cands" class="act"></div><div id="authors"></div><h2>新刊・発売予定</h2><p class="sub">自動で入荷待ちに入ります。図書館に入ったらメールします。</p><div id="news"></div></section>
 <section id="t-rec" hidden><h2>おすすめ</h2><p class="warn" id="rec-off">「設定」で Google ブックスのAPIキーを入れると使えます。</p>
 <h3>小説</h3><p class="sub">登録した作家と、登録した本・好きな本の著者から選びます。</p><button class="go wide" id="r-novel">小説をさがす</button>
+<h3>賞・ランキング</h3><p class="sub">最近の受賞作や、上位に入った小説をさがします。</p><div class="act" id="awards"></div>
 <h3>実用書</h3><p class="sub">分野を押すと、その分野の本をさがします。</p><div class="act" id="fields"></div>
 <form id="f-field"><input id="qf" aria-label="ほかの分野" placeholder="ほかの分野（例：料理）" maxlength="30"><button class="go">さがす</button></form>
 <p class="sub">図書館に今ある本を先に出します。</p><div id="recs"></div><h2 id="like-n">好きな本</h2><p class="sub">「本」の検索結果で「読んで好きだった」を押すと、ここに入ります。</p><div id="likes"></div></section>
@@ -1118,6 +1205,7 @@ function draw(s){S=s;const ro=s.source==='楽天ブックス',B=s.books,here=B.f
  if(s.lastError)L.push('前回の問題：'+s.lastError);
  $('status').replaceChildren(...L.map(t=>el('p',{className:'warn',textContent:t})),...(s.lastRun?[empty('前回の確認：'+s.lastRun)]:[]));
  $('rec-off').hidden=s.hasSource;$('r-novel').disabled=!s.hasSource;
+ $('awards').replaceChildren(...s.awards.map(f=>{const x=btn(f,f===field?'go':'',()=>pickField(f));x.disabled=!s.hasSource;return x}));
  $('fields').replaceChildren(...s.fields.concat(s.myFields).map(f=>{const x=btn(f,f===field?'go':'',y=>pickField(f,y));x.disabled=!s.hasSource;return x}),...(s.myFields.includes(field)?[btn('「'+field+'」を一覧から消す','quiet',()=>{const f=field;field='';S.myFields=S.myFields.filter(x=>x!==f);draw(S);later('removeField',f)})]:[]));
  $('s1').placeholder=$('s2').placeholder=ro?'保存済み':'未設定';$('s4').placeholder=s.hasGoogle?'保存済み':'未設定';$('s3').placeholder=s.hasCalil?'保存済み':'未設定';
  $('now').replaceChildren('毎日の通知は今 ',el('span',{className:'st '+(s.daily?'on':'off'),textContent:s.daily?'オン':'オフ'}));$('b-daily').textContent=s.daily?'オフに切り替える':'オンに切り替える';$('b-daily').className=s.daily?'':'go';
@@ -1128,11 +1216,11 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.
 $('f-book').onsubmit=e=>{e.preventDefault();if(!$('q').value.trim())return;document.activeElement.blur();run(e.submitter,'さがしています…',async()=>{const r=await call('searchBooks',$('q').value);$('found').replaceChildren(el('div',{className:'row',style:'margin-top:14px'},el('span',{textContent:r.length+'件見つかりました'}),btn('結果を閉じる','quiet',()=>{$('found').replaceChildren();$('q').value=''})),...(r.length?r.map(b=>card(b,[regBtn(b),...likeBtn(b),...authBtn(b)])):[empty('言葉を短くしてみてください。')]))})};
 $('f-many').onsubmit=e=>{e.preventDefault();document.activeElement.blur();run(e.submitter,'登録して図書館を確認中…（30秒ほど）',async()=>{const r=await call('addMany',$('many').value);draw(r.state);$('many').value='';return r.message})};
 $('f-author').onsubmit=e=>{e.preventDefault();if(!$('qa').value.trim())return;run(e.submitter,'さがしています…',async()=>{const r=await call('findAuthors',$('qa').value);$('cands').replaceChildren(...(r.length?r.map(n=>btn('＋ '+n,'',y=>run(y,'新刊を調べて登録中…',async()=>{draw(await call('addAuthor',n));setTimeout(()=>y.remove());return n+' を登録しました'}))):[empty('見つかりませんでした。')]))})};
-const rec=(k,f,b)=>run(b,(f?'「'+f+'」の本を':'')+'選んで、図書館も確認しています…（30秒ほど）',async()=>{$('recs').replaceChildren();const r=await call('recommend',k,f||'');if(f&&r.length&&!S.fields.concat(S.myFields).includes(f)){S.myFields=[f,...S.myFields].slice(0,6);draw(S)}
+const rec=(k,f,b)=>run(b,(f?'「'+f+'」の本を':'')+'選んで、図書館も確認しています…（30秒ほど）',async()=>{$('recs').replaceChildren();const r=await call('recommend',k,f||'');if(k==='practical'&&r.length&&!S.fields.concat(S.myFields).includes(f)){S.myFields=[f,...S.myFields].slice(0,6);draw(S)}
  $('recs').scrollIntoView({behavior:'smooth',block:'center'});
- $('recs').replaceChildren(...(r.length?r.map(b=>{let c;c=card(b,[regBtn(b,b.held?'借りたい本に登録':''),btn('好き','',y=>{y.disabled=true;like(b)}),btn('違う','quiet',()=>{c.remove();later('rate',b,false);say('今後は出しません')})],el('div',{},el('p',{className:'sub',textContent:b.why+(b.reviews?'・評価'+b.rating+'（'+b.reviews+'件）':'')}),st(b.library,b.held)));return c}):[empty(f?'見つかりませんでした。言葉を短くするか、別の分野でお試しください。':'今回は見つかりませんでした。もう一度押してください。')]))});
+ $('recs').replaceChildren(...(r.length?r.map(b=>{let c;c=card(b,[regBtn(b,b.held?'借りたい本に登録':''),btn('好き','',y=>{y.disabled=true;like(b)}),btn('違う','quiet',()=>{c.remove();later('rate',b,false);say('今後は出しません')})],el('div',{},el('p',{className:'sub',textContent:b.why+(b.reviews?'・評価'+b.rating+'（'+b.reviews+'件）':'')}),st(b.library,b.held)));return c}):[empty(k==='practical'?'見つかりませんでした。言葉を短くするか、別の分野でお試しください。':'今回は見つかりませんでした。もう一度押してください。')]))});
 $('r-novel').onclick=e=>{field='';draw(S);rec('novel','',e.target)};
-const pickField=(f,b)=>{field=f;draw(S);rec('practical',f,[...$('fields').children].find(x=>x.textContent===f)||b)};
+const pickField=(f,b)=>{const a=S.awards.includes(f);field=f;draw(S);rec(a?'award':'practical',f,[...$(a?'awards':'fields').children].find(x=>x.textContent===f)||b)};
 $('f-field').onsubmit=e=>{e.preventDefault();const f=$('qf').value.trim();if(!f)return;document.activeElement.blur();$('qf').value='';field=f;draw(S);rec('practical',f,e.submitter)};
 $('f-set').onsubmit=e=>{e.preventDefault();run(e.submitter,'保存してつないでいます…',async()=>{draw(await call('saveSettings',{googleKey:$('s4').value,rakutenId:$('s1').value,rakutenKey:$('s2').value,calilKey:$('s3').value}));e.target.reset();const r=await call('testSettings');$('test').replaceChildren(...r.map(x=>el('p',{className:x.ok?'':'warn',textContent:(x.ok?'OK　':'要確認　')+x.text})))})};
 $('b-daily').onclick=e=>run(e.target,'切り替え中…',async()=>{draw(await call('setDaily',!S.daily));return S.daily?'毎朝7時台に確認します':'通知をオフにしました'});

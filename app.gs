@@ -4,7 +4,7 @@
  * 最後の行の「END」の印は、読み込みが途中で切れていないかの確認に使うので消さないこと。
  * 必要なのはカーリルのキーだけ。公開後のアプリの「設定」画面で入力します。
  */
-var VERSION = '2026-12-28.3';
+var VERSION = '2026-12-28.4';
 var CITY = { pref: '山口県', city: '宇部市' };
 var GOOGLE_URL = 'https://www.googleapis.com/books/v1/volumes';
 var RAKUTEN_URL = 'https://openapi.rakuten.co.jp/services/api/BooksBook/Search/20170404';
@@ -33,7 +33,7 @@ function api(name, args) {
   var list = { state: state, saveSettings: saveSettings, testSettings: testSettings, setDaily: setDaily,
     sendTestMail: sendTestMail, checkNow: checkNow, searchBooks: searchBooks, addBook: addBook, removeBook: removeBook,
     setMine: setMine, findAuthors: findAuthors, addAuthor: addAuthor, removeAuthor: removeAuthor,
-    inspectAuthors: inspectAuthors, recommend: recommend, rate: rate, unrate: unrate, addMany: addMany, checkBook: checkBook, fillCovers: fillCovers };
+    inspectAuthors: inspectAuthors, recommend: recommend, removeField: removeField, rate: rate, unrate: unrate, addMany: addMany, checkBook: checkBook, fillCovers: fillCovers };
   if (!Object.prototype.hasOwnProperty.call(list, name)) throw new Error('この操作はできません');
   return list[name].apply(null, args || []);
 }
@@ -185,6 +185,8 @@ function state() {
     sheetUrl: book_().getUrl(),
     books: rows_('本').reverse(),
     authors: rows_('作家'),
+    fields: FIELDS.map(function (f) { return f.name; }),
+    myFields: myFields_(),
     covers: covers_(),
     coverless: coverless_().length,
     likes: rows_('好み').filter(function (r) { return r['評価'] === '好き'; }).reverse(),
@@ -263,7 +265,7 @@ function googleRaw_(q) {
     var isbn = ids.map(function (d) { return isbn13_(d.identifier); }).filter(Boolean)[0] || '';
     return { isbn: isbn, title: (v.title || '') + (v.subtitle ? ' ' + v.subtitle : ''), author: (v.authors || []).map(cleanName_).filter(Boolean).join('/'),
       url: String(v.infoLink || '').replace(/^http:/, 'https:'), date: v.publishedDate || '', image: cover_((v.imageLinks || {}).thumbnail),
-      publisher: [v.publisher, ebook ? '電子書籍の情報' : ''].filter(Boolean).join('・'), ebook: ebook };
+      publisher: [v.publisher, ebook ? '電子書籍の情報' : ''].filter(Boolean).join('・'), ebook: ebook, cat: (v.categories || []).join('/') };
   });
 }
 
@@ -698,21 +700,139 @@ function isPractical_(g) {
 }
 function pick_(list) { return list[Math.floor(Math.random() * list.length)]; }
 
-/** kind: 'novel' | 'practical' */
-function recommend(kind) {
-  if (!useRakuten_()) throw new Error('おすすめは、楽天ブックスのキーを入れると使えます');
-  fillGenres_();
-  var fits = kind === 'novel' ? isNovel_ : isPractical_;
-  var roots = kind === 'novel' ? ['001004'] : PRACTICAL;
-  var mine = rows_('本'), rated = rows_('好み'), favs = {}, skip = {}, titles = {}, weight = {}, because = {};
-  rows_('作家').forEach(function (a) { favs[norm_(a['作家名'])] = 'お気に入り作家'; });
-  var fans = rows_('作家').map(function (a) { return a['作家名']; });
-  rated.forEach(function (r) {
-    if (r['評価'] !== '好き') return;
-    authors_(r['著者']).slice(0, 1).forEach(function (a) {
-      if (!favs[norm_(a)]) { favs[norm_(a)] = '『' + r['書名'].slice(0, 24) + '』と同じ作家'; fans.push(a); }
+// 実用書の分野。検索語が分野名と違うものだけ words に書く。years は「何年前までの本を出すか」
+var FIELDS = [
+  { name: 'AI', words: ['生成AI', 'ChatGPT', 'AI 活用'], years: 3 },
+  { name: 'プロジェクトマネジメント', words: ['プロジェクトマネジメント', 'プロジェクト 進め方'] },
+  { name: '仕事術', words: ['仕事術', '時間術'] },
+  { name: 'マーケティング' },
+  { name: '起業・副業', words: ['起業', '副業', '個人事業主'], years: 5 },
+  { name: 'お金', words: ['資産形成', '家計', 'お金 教科書'], years: 5 },
+  { name: '心理学' },
+  { name: '健康', words: ['健康', '睡眠', '食事術'] }
+];
+function myFields_() { return String(props_().getProperty('MY_FIELDS') || '').split('\n').filter(String); }
+function saveField_(name) {
+  if (FIELDS.some(function (f) { return norm_(f.name) === norm_(name); })) return;
+  props_().setProperty('MY_FIELDS', [name].concat(myFields_().filter(function (x) { return norm_(x) !== norm_(name); })).slice(0, 6).join('\n'));
+}
+function removeField(name) {
+  props_().setProperty('MY_FIELDS', myFields_().filter(function (x) { return x !== name; }).join('\n'));
+  return state();
+}
+
+/** 小説は kind='novel'、実用書は kind='practical' と分野。図書館に今ある本を先に、5冊まで返す */
+function recommend(kind, field) {
+  if (kind !== 'practical') return shelfFirst_(useRakuten_() ? novelRakuten_() : novelGoogle_());
+  field = String(field || '').replace(/[\n"]/g, ' ').trim().slice(0, 30);
+  if (!field) throw new Error('分野を選んでください');
+  var list = practical_(field);
+  if (list.length) saveField_(field);
+  return shelfFirst_(list);
+}
+
+function baseTitle_(t) { return norm_(String(t || '').replace(/[（(【〈][^）)】〉]*[）)】〉]/g, '')) || norm_(t); }
+/** 登録済み・好き・違う と答えた本 */
+function known_() {
+  var isbn = {}, title = {};
+  ['本', '好み'].forEach(function (n) { rows_(n).forEach(function (r) { isbn[r['ISBN']] = 1; title[baseTitle_(r['書名'])] = 1; }); });
+  return function (b) { return !!(isbn[b.isbn] || title[baseTitle_(b.title)]); };
+}
+/** 小説の手がかりになる作家。登録した作家、好きな本の著者、登録した本の著者 */
+function fans_() {
+  var out = [], seen = {};
+  function put(name, why, w) { var k = norm_(name); if (k && !seen[k]) { seen[k] = 1; out.push({ name: name, why: why, w: w }); } }
+  function from(r, w) {
+    var g = String(r['ジャンル'] || '');
+    if (g.indexOf('実用:') === 0 || isPractical_(g)) return;
+    authors_(r['著者']).slice(0, 3).forEach(function (a) { put(a, '『' + r['書名'].slice(0, 24) + '』の著者', w); });
+  }
+  rows_('作家').forEach(function (a) { put(a['作家名'], 'お気に入り作家', 3); });
+  rows_('好み').forEach(function (r) { if (r['評価'] === '好き') from(r, 3); });
+  rows_('本').forEach(function (r) { from(r, 1); });
+  return out;
+}
+function shuffle_(list) {
+  return list.map(function (x) { return [Math.random(), x]; }).sort(function (a, b) { return a[0] - b[0]; }).map(function (x) { return x[1]; });
+}
+/** 重みの大きい人ほど選ばれやすいくじで、n人選ぶ */
+function draw_(list, n) {
+  return list.map(function (x) { return [Math.pow(Math.random(), 1 / x.w), x]; }).sort(function (a, b) { return b[0] - a[0]; }).slice(0, n).map(function (x) { return x[1]; });
+}
+/** 発売前か。年や月までしかわからない日付は、その範囲で比べる */
+function unreleased_(s) {
+  var m = String(s || '').match(/\d+/g) || [];
+  var d = m.slice(0, 3).map(function (x) { return x.length < 2 ? '0' + x : x; }).join('-');
+  return !!d && d > today_().slice(0, d.length);
+}
+/** 発売済みの、日本の紙の本だけにし、同じ書名は1つにまとめる */
+function borrowable_(list) {
+  var have = known_(), seen = {};
+  return japan_(tidy_(list)).filter(function (b) {
+    var t = baseTitle_(b.title);
+    if (b.ebook || seen[t] || have(b) || unreleased_(b.date)) return false;
+    if (/Comics|コミック|漫画|まんが/i.test(b.cat + ' ' + b.title + ' ' + b.publisher)) return false;
+    return (seen[t] = true);
+  });
+}
+
+function novelGoogle_() {
+  var fans = fans_(), out = [], firstError = null;
+  if (!fans.length) throw new Error('先に、好きな作家か本を登録してください。それを手がかりに選びます');
+  draw_(fans, 4).forEach(function (f) {
+    var q = 'inauthor:"' + person_(f.name) + '"', all = [];
+    [{ q: q, langRestrict: 'ja' }, pick_([{ q: q, langRestrict: 'ja', orderBy: 'newest' }, { q: q, langRestrict: 'ja', startIndex: 40 }])].forEach(function (p) {
+      try { all = all.concat(googleRaw_(p)); } catch (e) { firstError = firstError || e; }
+    });
+    shuffle_(borrowable_(all.filter(function (b) { return wrote_(b, f.name) && !/[（(]\d+[）)]$/.test(b.title); }))).slice(0, 6).forEach(function (b) {
+      b.why = f.why; b.by = norm_(f.name); out.push(b);
     });
   });
+  if (!out.length && firstError) throw firstError;
+  return shuffle_(out);
+}
+
+function practical_(field) {
+  var f = FIELDS.filter(function (x) { return norm_(x.name) === norm_(field); })[0] || { name: field };
+  var words = shuffle_(f.words || [f.name]).slice(0, 2), all = [], firstError = null;
+  words.forEach(function (w) {
+    var q = w.split(/[\s　]+/).map(function (x) { return 'intitle:"' + x + '"'; }).join(' ');
+    var asks = useRakuten_() ? [{ title: w, sort: 'reviewCount' }, { title: w, sort: '-releaseDate' }]
+      : [{ q: q, langRestrict: 'ja' }, { q: q, langRestrict: 'ja', orderBy: 'newest' }];
+    asks.forEach(function (p) {
+      try { all = all.concat(useRakuten_() ? rakuten_(p).filter(function (b) { return isPractical_(b.genre); }) : googleRaw_(p)); }
+      catch (e) { firstError = firstError || e; }
+    });
+  });
+  var oldest = dayFromNow_(-365 * (f.years || 8));
+  var list = borrowable_(all).filter(function (b) { return b.date && parseDate_(b.date) >= oldest && !/^Fiction|小説/.test(b.cat + ' ' + b.title); });
+  if (!list.length && firstError) throw firstError;
+  return shuffle_(list).map(function (b) { b.why = '分野：' + f.name; b.genre = '実用:' + f.name; b.by = norm_(authors_(b.author)[0] || b.isbn); return b; });
+}
+
+/** 候補を図書館で確かめ、今ある本を先に5冊。同じ作家は2冊まで */
+function shelfFirst_(list) {
+  var out = list.slice(0, 24), got = {}, n = {};
+  if (!out.length) return [];
+  try { got = calil_(out.map(function (b) { return b.isbn; })); } catch (e) { /* 確認できなくても、おすすめは出す */ }
+  out.forEach(function (b) {
+    var g = got[b.isbn];
+    b.held = !!(g && g.held);
+    b.library = !g || !g.known ? '図書館は確認できませんでした' : g.held ? '図書館にあります　' + g.text : '図書館にはまだありません';
+  });
+  out = out.filter(function (b) { return b.held; }).concat(out.filter(function (b) { return !b.held; }));
+  var first = out.filter(function (b) { var k = b.by || b.isbn; n[k] = (n[k] || 0) + 1; return n[k] <= 2; });
+  return first.concat(out.filter(function (b) { return first.indexOf(b) < 0; })).slice(0, 5)
+    .sort(function (a, b) { return (b.held ? 1 : 0) - (a.held ? 1 : 0); });
+}
+
+/** 楽天のキーがあるとき: ジャンルと評価も使って小説を選ぶ */
+function novelRakuten_() {
+  fillGenres_();
+  var fits = isNovel_, roots = ['001004'];
+  var mine = rows_('本'), rated = rows_('好み'), favs = {}, skip = {}, titles = {}, weight = {}, because = {};
+  var fans = fans_();
+  fans.forEach(function (f) { favs[norm_(f.name)] = f.why; });
 
   function learn(genres, w, title) {
     if (!fits(genres)) return;
@@ -747,10 +867,10 @@ function recommend(kind) {
   });
 
   // お気に入り作家の、まだ登録していない本も候補に入れる
-  if (fans.length) {
-    try { rakuten_({ author: pick_(fans), sort: 'reviewCount' }).forEach(function (b) { pool[b.isbn] = pool[b.isbn] || b; }); }
+  draw_(fans, 3).forEach(function (f) {
+    try { rakuten_({ author: f.name, sort: 'reviewCount' }).forEach(function (b) { pool[b.isbn] = pool[b.isbn] || b; }); }
     catch (e) { firstError = firstError || e; }
-  }
+  });
 
   var list = Object.keys(pool).map(function (k) { return pool[k]; }).filter(function (b) {
     return !skip[b.isbn] && !titles[norm_(b.title)] && fits(b.genre);
@@ -775,15 +895,7 @@ function recommend(kind) {
     var a = norm_(authors_(b.author)[0] || b.isbn);
     if (out.length < 12 && !used[a]) { used[a] = 1; out.push(b); }
   });
-  // 上位12冊を図書館で確かめ、今ある本を先に出す
-  var got = {};
-  try { got = calil_(out.map(function (b) { return b.isbn; })); } catch (e) { /* 確認できなくても、おすすめは出す */ }
-  out.forEach(function (b) {
-    var g = got[b.isbn];
-    b.held = !!(g && g.held);
-    b.library = !g || !g.known ? '図書館は確認できませんでした' : g.held ? '図書館にあります　' + g.text : '図書館にはまだありません';
-  });
-  return out.filter(function (b) { return b.held; }).concat(out.filter(function (b) { return !b.held; })).slice(0, 5);
+  return out;
 }
 
 /** ジャンルがまだわからない登録済みの本を、少しずつ楽天で調べて覚える */
@@ -907,7 +1019,7 @@ form{display:flex;gap:8px;flex-wrap:wrap}form input{flex:1 1 180px}
 .st.in{background:var(--ink);color:#fff}.st.mine{background:var(--main);color:#fff}.st.on{background:#17683a;color:#fff}.st.off{background:#5d6875;color:#fff}
 .row{display:flex;gap:12px;align-items:center;border-bottom:1px solid var(--line);padding:8px 0}.row>span{flex:1;overflow-wrap:anywhere}.row>i{flex:none;width:38px;height:38px;border-radius:50%;color:#fff;display:grid;place-items:center;font:700 16px var(--round)}
 label{display:block;margin:14px 0 4px;font-weight:600}.warn{background:#fff3c4;padding:12px 14px;border-radius:12px}
-summary{min-height:44px;padding:10px 0;font-weight:700;margin-top:18px}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.two button{min-height:72px;font:700 19px var(--round);border-radius:16px}
+summary{min-height:44px;padding:10px 0;font-weight:700;margin-top:18px}.wide{width:100%;min-height:56px;margin-top:8px}#f-field{margin-top:12px}
 dialog{border:0;padding:0;width:100%;max-width:560px;margin:auto auto 0;border-radius:22px 22px 0 0;color:var(--ink);max-height:88vh}dialog::backdrop{background:rgba(8,30,52,.55)}
 .dlg{padding:20px 18px calc(24px + env(safe-area-inset-bottom))}.dlg .b{grid-template-columns:112px minmax(0,1fr);border:0;padding:0 0 12px}.x{float:right}
 #msg{position:fixed;left:12px;right:12px;bottom:92px;background:var(--ink);color:#fff;padding:13px 16px;border-radius:14px;max-width:640px;margin:auto;z-index:5}#msg[hidden]{display:none}
@@ -926,9 +1038,11 @@ nav svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;st
 <section id="t-authors" hidden><h2>お気に入りの作家</h2>
 <form id="f-author"><input id="qa" aria-label="作家名" placeholder="作家名"><button class="go">さがす</button></form>
 <div id="cands" class="act"></div><div id="authors"></div><h2>新刊・発売予定</h2><p class="sub">自動で入荷待ちに入ります。図書館に入ったらメールします。</p><div id="news"></div></section>
-<section id="t-rec" hidden><h2>おすすめ</h2><p class="warn" id="rec-off">今は使えません。楽天ブックスのキーが必要ですが、楽天側で新しい登録が止まっています。「好きな本」は先に入れておけます。</p>
-<div class="two"><button class="go" id="r-novel">小説</button><button class="go" id="r-practical">実用書</button></div>
-<p class="sub">登録した本・作家と「好き」から選び、図書館に今ある本を先に出します。</p><div id="recs"></div><h2 id="like-n">好きな本</h2><p class="sub">「本」の検索結果で「読んで好きだった」を押すと、ここに入ります。</p><div id="likes"></div></section>
+<section id="t-rec" hidden><h2>おすすめ</h2><p class="warn" id="rec-off">「設定」で Google ブックスのAPIキーを入れると使えます。</p>
+<h3>小説</h3><p class="sub">登録した作家と、登録した本・好きな本の著者から選びます。</p><button class="go wide" id="r-novel">小説をさがす</button>
+<h3>実用書</h3><p class="sub">分野を押すと、その分野の本をさがします。</p><div class="act" id="fields"></div>
+<form id="f-field"><input id="qf" aria-label="ほかの分野" placeholder="ほかの分野（例：料理）" maxlength="30"><button class="go">さがす</button></form>
+<p class="sub">図書館に今ある本を先に出します。</p><div id="recs"></div><h2 id="like-n">好きな本</h2><p class="sub">「本」の検索結果で「読んで好きだった」を押すと、ここに入ります。</p><div id="likes"></div></section>
 <section id="t-set" hidden><h2>設定</h2><div id="status"></div>
 <h2>通知</h2><p id="now"></p><div class="act"><button id="b-daily"></button><button id="b-mail">テストメール</button><button id="b-now">今すぐチェック</button></div>
 <p class="sub">毎朝7時台に確認し、入荷か新刊があった日だけメールします。</p>
@@ -946,7 +1060,7 @@ nav svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;st
 <nav><button data-t="books"><svg viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.500 3.500 4.500v13C7 17.500 10 18 12 19.500c2-1.500 5-2 8.500-2v-13C17 4.500 14 5 12 6.500zM12 6.500v13"/></svg>本</button><button data-t="authors"><svg viewBox="0 0 24 24"><path d="M4 20l1-4.500L16.500 4a2 2 0 0 1 3 3L8 18.500zM14.500 6l3 3"/></svg>作家</button><button data-t="rec"><svg viewBox="0 0 24 24"><path d="M12 3.500l2.600 5.400 5.900.8-4.300 4.100 1 5.900L12 16.900l-5.200 2.800 1-5.900L3.500 9.700l5.900-.8z"/></svg>おすすめ</button><button data-t="set"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>設定</button></nav>
 <script>{
 const FIRST=/*STATE*/null;
-const $=i=>document.getElementById(i);let S=null,timer;
+const $=i=>document.getElementById(i);let S=null,timer,field='';
 const call=(fn,...a)=>new Promise((ok,ng)=>google.script.run.withSuccessHandler(ok).withFailureHandler(ng).api(fn,a));
 const say=(t,busy)=>{clearTimeout(timer);$('msg').textContent=t;$('msg').hidden=!t;$('msg').className=busy?'busy':'';if(t&&!busy)timer=setTimeout(()=>$('msg').hidden=true,4000)};
 const why=e=>String(e.message||e).replace(/^.*?Error: /,'');
@@ -1003,7 +1117,8 @@ function draw(s){S=s;const ro=s.source==='楽天ブックス',B=s.books,here=B.f
  if(s.hasCalil&&!s.daily)L.push('毎日の通知がオフです。下の「オンに切り替える」を押してください。');if(s.stale)L.push('毎朝の自動確認が2日以上動いていません。通知を一度オフにして、オンに戻してください。');
  if(s.lastError)L.push('前回の問題：'+s.lastError);
  $('status').replaceChildren(...L.map(t=>el('p',{className:'warn',textContent:t})),...(s.lastRun?[empty('前回の確認：'+s.lastRun)]:[]));
- $('rec-off').hidden=ro;$('r-novel').disabled=$('r-practical').disabled=!ro;
+ $('rec-off').hidden=s.hasSource;$('r-novel').disabled=!s.hasSource;
+ $('fields').replaceChildren(...s.fields.concat(s.myFields).map(f=>{const x=btn(f,f===field?'go':'',y=>pickField(f,y));x.disabled=!s.hasSource;return x}),...(s.myFields.includes(field)?[btn('「'+field+'」を一覧から消す','quiet',()=>{const f=field;field='';S.myFields=S.myFields.filter(x=>x!==f);draw(S);later('removeField',f)})]:[]));
  $('s1').placeholder=$('s2').placeholder=ro?'保存済み':'未設定';$('s4').placeholder=s.hasGoogle?'保存済み':'未設定';$('s3').placeholder=s.hasCalil?'保存済み':'未設定';
  $('now').replaceChildren('毎日の通知は今 ',el('span',{className:'st '+(s.daily?'on':'off'),textContent:s.daily?'オン':'オフ'}));$('b-daily').textContent=s.daily?'オフに切り替える':'オンに切り替える';$('b-daily').className=s.daily?'':'go';
  $('src').textContent=ro?'Supported by Rakuten Developers':'Google ブックス';$('src').href=ro?'https://developers.rakuten.com/':'https://books.google.co.jp/';
@@ -1013,9 +1128,12 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.
 $('f-book').onsubmit=e=>{e.preventDefault();if(!$('q').value.trim())return;document.activeElement.blur();run(e.submitter,'さがしています…',async()=>{const r=await call('searchBooks',$('q').value);$('found').replaceChildren(el('div',{className:'row',style:'margin-top:14px'},el('span',{textContent:r.length+'件見つかりました'}),btn('結果を閉じる','quiet',()=>{$('found').replaceChildren();$('q').value=''})),...(r.length?r.map(b=>card(b,[regBtn(b),...likeBtn(b),...authBtn(b)])):[empty('言葉を短くしてみてください。')]))})};
 $('f-many').onsubmit=e=>{e.preventDefault();document.activeElement.blur();run(e.submitter,'登録して図書館を確認中…（30秒ほど）',async()=>{const r=await call('addMany',$('many').value);draw(r.state);$('many').value='';return r.message})};
 $('f-author').onsubmit=e=>{e.preventDefault();if(!$('qa').value.trim())return;run(e.submitter,'さがしています…',async()=>{const r=await call('findAuthors',$('qa').value);$('cands').replaceChildren(...(r.length?r.map(n=>btn('＋ '+n,'',y=>run(y,'新刊を調べて登録中…',async()=>{draw(await call('addAuthor',n));setTimeout(()=>y.remove());return n+' を登録しました'}))):[empty('見つかりませんでした。')]))})};
-const rec=k=>run($('r-'+k),'選んで、図書館も確認しています…（30秒ほど）',async()=>{const r=await call('recommend',k);
- $('recs').replaceChildren(...(r.length?r.map(b=>{let c;c=card(b,[regBtn(b,b.held?'借りたい本に登録':''),btn('好き','',y=>{y.disabled=true;like(b)}),btn('違う','quiet',()=>{c.remove();later('rate',b,false);say('今後は出しません')})],el('div',{},el('p',{className:'sub',textContent:b.why+(b.reviews?'・評価'+b.rating+'（'+b.reviews+'件）':'')}),st(b.library,b.held)));return c}):[empty('今回は見つかりませんでした。もう一度押してください。')]))});
-$('r-novel').onclick=()=>rec('novel');$('r-practical').onclick=()=>rec('practical');
+const rec=(k,f,b)=>run(b,(f?'「'+f+'」の本を':'')+'選んで、図書館も確認しています…（30秒ほど）',async()=>{$('recs').replaceChildren();const r=await call('recommend',k,f||'');if(f&&r.length&&!S.fields.concat(S.myFields).includes(f)){S.myFields=[f,...S.myFields].slice(0,6);draw(S)}
+ $('recs').scrollIntoView({behavior:'smooth',block:'center'});
+ $('recs').replaceChildren(...(r.length?r.map(b=>{let c;c=card(b,[regBtn(b,b.held?'借りたい本に登録':''),btn('好き','',y=>{y.disabled=true;like(b)}),btn('違う','quiet',()=>{c.remove();later('rate',b,false);say('今後は出しません')})],el('div',{},el('p',{className:'sub',textContent:b.why+(b.reviews?'・評価'+b.rating+'（'+b.reviews+'件）':'')}),st(b.library,b.held)));return c}):[empty(f?'見つかりませんでした。言葉を短くするか、別の分野でお試しください。':'今回は見つかりませんでした。もう一度押してください。')]))});
+$('r-novel').onclick=e=>{field='';draw(S);rec('novel','',e.target)};
+const pickField=(f,b)=>{field=f;draw(S);rec('practical',f,[...$('fields').children].find(x=>x.textContent===f)||b)};
+$('f-field').onsubmit=e=>{e.preventDefault();const f=$('qf').value.trim();if(!f)return;document.activeElement.blur();$('qf').value='';field=f;draw(S);rec('practical',f,e.submitter)};
 $('f-set').onsubmit=e=>{e.preventDefault();run(e.submitter,'保存してつないでいます…',async()=>{draw(await call('saveSettings',{googleKey:$('s4').value,rakutenId:$('s1').value,rakutenKey:$('s2').value,calilKey:$('s3').value}));e.target.reset();const r=await call('testSettings');$('test').replaceChildren(...r.map(x=>el('p',{className:x.ok?'':'warn',textContent:(x.ok?'OK　':'要確認　')+x.text})))})};
 $('b-daily').onclick=e=>run(e.target,'切り替え中…',async()=>{draw(await call('setDaily',!S.daily));return S.daily?'毎朝7時台に確認します':'通知をオフにしました'});
 $('b-mail').onclick=e=>run(e.target,'送信中…',()=>call('sendTestMail'));
